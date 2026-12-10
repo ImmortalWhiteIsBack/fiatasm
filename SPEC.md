@@ -251,22 +251,22 @@ Fiat never makes a system call except through the **device table** at `ctx`: an 
 | 4 | `exit(code)` | |
 | 5 | `arg(i)` | NUL-terminated string or 0. 0 is the program |
 | 6 | `mem(bytes)` | zeroed, 4096-aligned, never freed |
-| 7 | `dir(path, buf, n)` | sorted names, NUL-separated. **To build** (M6) |
-| 8 | `trace(record, n)` | one trace record (11). Null = off. **To build** (M1) |
+| 7 | `dir(path, buf, n)` | sorted names, NUL-separated. **Implemented in `src/libfiat.c`** (M6) |
+| 8 | `trace(record, n)` | compact binary trace records (`TRACE_ROUND`, `TRACE_RELOC`, `TRACE_NAME`). Null = off. **Implemented in `src/exec.fi`, `src/settle.fi`, `src/libfiat.c`** (M6) |
 
 Failure is a negative number. Slots are append-only ABI. The core treats `open` failure as a dependency too: a file that did not exist is a fact that can change.
 
 Command line: `fiat IN OUT [ARG...]`. `arg(0)` in the language is the first ARG.
 
-## 9. Library (unvalidated, except that position-independent Lira called from C over a host device table works on both CPUs: `spikes/embed.c`)
+## 9. Library (`libfiat`)
 
-`include/fiat.h` is the proposed ABI. Requirements:
+`include/fiat.h` is the C ABI (**implemented in `src/libfiat.c` over `src/libfiat-{x64,a64}.fi`**, validated by `spikes/libfiat_test.c` on x86-64 and AArch64):
 
-- The engine is one position-independent blob with one entry thunk per API function. The standalone program is the blob plus `linux.fi` plus `elf.fi`.
-- No globals. All state hangs off the engine. Engines are independent, so N threads use N engines.
-- Never calls `exit` after start-up: errors return.
-- All memory comes from `mem`.
-- The same source with the same device answers gives the same bytes, embedded or standalone.
+- The engine is one position-independent blob (`src/libfiat-{x64,a64}.fi`, zero syscalls) wrapped by `src/libfiat.c`. The standalone program is the same Lira core plus `linux.fi` plus `elf.fi`.
+- No shared mutable globals. All state hangs off `fiat` / `ctx` (per-call thread-local `tls_fiat`). Engines are independent, so N threads use N engines.
+- Never calls `exit` after start-up: `DEV_EXIT` unwinds via `longjmp` and `fiat_build` returns diagnostic counts while preserving the last good `fiat_out`.
+- All engine memory comes from `DEV_MEM` and is reclaimed at end of each build and on `fiat_free`.
+- The same source with the same device answers gives the same bytes, embedded or standalone (`spikes/libfiat_test.c` builds `src/fiat-x64.fi` purely from memory and reproduces `build/fiat-x64` byte-for-byte).
 
 ## 10. Resident engine and network (unvalidated, except the memo rule in 10.1)
 

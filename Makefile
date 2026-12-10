@@ -11,7 +11,7 @@ build/fiat0: seed/fiat0.c
 build/fiat0-san: seed/fiat0.c
 	$(CC) -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@ $<
 smoke: lux                              # needs no Python
-check: fiat0 lint conform fiat selfhost cross isa elfcheck lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse
+check: fiat0 lint conform fiat selfhost cross isa elfcheck libfiat lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse
 	@echo ALL GREEN
 conform: fiat0
 	python3 tests/run.py $(F)
@@ -70,9 +70,26 @@ isa: build/fiat0
 	python3 spikes/isa_diff.py
 elfcheck: build/fiat0 build/fiat-x64
 	python3 spikes/elf_check.py
+build/libfiat-x64.bin: src/libfiat-x64.fi src/*.fi lib/*.fi build/fiat0
+	$(F) $< $@
+build/libfiat-a64.bin: src/libfiat-a64.fi src/*.fi lib/*.fi build/fiat0
+	$(F) $< $@
+build/libfiat_blob_x64.h: build/libfiat-x64.bin
+	@{ echo 'static const unsigned char fiat_blob_bytes[] = {'; od -An -tx1 -v $< | awk '{for(i=1;i<=NF;i++) printf "0x%s,", $$i; print ""}'; echo '}; static const size_t fiat_blob_size = sizeof fiat_blob_bytes;'; } > $@
+build/libfiat_blob_a64.h: build/libfiat-a64.bin
+	@{ echo 'static const unsigned char fiat_blob_bytes[] = {'; od -An -tx1 -v $< | awk '{for(i=1;i<=NF;i++) printf "0x%s,", $$i; print ""}'; echo '}; static const size_t fiat_blob_size = sizeof fiat_blob_bytes;'; } > $@
+build/libfiat.a: src/libfiat.c include/fiat.h build/libfiat_blob_x64.h
+	$(CC) -std=c99 -O2 -Wall -Wextra -Ibuild -DFIAT_BLOB_HEADER=\"libfiat_blob_x64.h\" -c src/libfiat.c -o build/libfiat-x64.o
+	ar rcs $@ build/libfiat-x64.o
+libfiat: build/libfiat.a build/fiat-x64 build/libfiat_blob_a64.h
+	$(CC) -std=c99 -O2 -Wall -Wextra spikes/libfiat_test.c build/libfiat.a -o build/libfiat_test-x64
+	build/libfiat_test-x64 10000 build/fiat-x64
+	aarch64-linux-gnu-gcc -std=c99 -O2 -Wall -Wextra -Ibuild -DFIAT_BLOB_HEADER=\"libfiat_blob_a64.h\" -c src/libfiat.c -o build/libfiat-a64.o
+	aarch64-linux-gnu-gcc -std=c99 -O2 -Wall -Wextra -static spikes/libfiat_test.c build/libfiat-a64.o -o build/libfiat_test-a64
+	$(QA) build/libfiat_test-a64 200 build/fiat-x64
 clean:
 	rm -rf build
 build/memcheck-x64 build/memcheck-a64: src/*.fi spikes/memcheck.fi
 build/lexdump-x64 build/lexdump-a64: src/*.fi spikes/lexdump.fi
 build/blockdump-x64 build/blockdump-a64: src/*.fi spikes/blockdump.fi
-.PHONY: fiat0 smoke check lint isa elfcheck conform fiat selfhost cross lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse clean
+.PHONY: fiat0 smoke check lint isa elfcheck libfiat conform fiat selfhost cross lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse clean

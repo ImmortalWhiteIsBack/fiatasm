@@ -1,5 +1,4 @@
-/* fiat.h – PROPOSED C ABI of libfiat (SPEC 9). Validated so far: the device-table calling
- * convention, by spikes/embed.c. Everything else here is design. */
+/* fiat.h – C ABI of libfiat (SPEC §§8–9, validated by spikes/libfiat_test.c on x86-64 and AArch64). */
 #ifndef FIAT_H
 #define FIAT_H
 #include <stdint.h>
