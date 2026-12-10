@@ -1,0 +1,139 @@
+; memcheck.fi – M1 step 1 gate test: exercises DEV_MEM, arenas, buffers, mem ops and dev.arg bounds.
+;
+; Layer: portable Lira.
+; Prints "mem ok\n" and exits 0 on success; exits 1 on any mismatch.
+
+include "../src/state.fi"
+include "../src/mem.fi"
+
+main:
+    begin
+    ; 1. Test dev.arg bounds check: arg(0) != 0, arg(99) == 0
+    set r0, 0
+    dev DEV_ARG
+    jeq r0, 0, .fail
+    set r0, 99
+    dev DEV_ARG
+    jne r0, 0, .fail
+
+    ; 2. Test cstr_len on "hello"
+    lea r0, str_hello
+    call cstr_len
+    jne r0, 5, .fail
+
+    ; 3. Test arena_alloc across chunk boundary (two 700 KiB allocations > 1 MiB)
+    mov s0, ctx
+    add s0, CTX_ARENA_P
+    mov r0, s0
+    set r1, 700000
+    call arena_alloc
+    mov s1, r0                              ; s1 = first block
+
+    ; Verify first and last bytes are zeroed
+    ld1 r0, [s1 + 0]
+    jne r0, 0, .fail
+    ld1 r0, [s1 + 699999]
+    jne r0, 0, .fail
+    set r0, 0xA5
+    st1 [s1 + 0], r0
+    st1 [s1 + 699999], r0
+
+    ; Second 700 KiB allocation forces a second mmap chunk
+    mov r0, s0
+    set r1, 700000
+    call arena_alloc
+    mov s2, r0                              ; s2 = second block
+    set r0, 0x5A
+    st1 [s2 + 0], r0
+    st1 [s2 + 699999], r0
+
+    ; First block must be undisturbed
+    ld1 r0, [s1 + 0]
+    jne r0, 0xA5, .fail
+    ld1 r0, [s1 + 699999]
+    jne r0, 0xA5, .fail
+
+    ; 4. Test scratch arena_wipe re-zeroes memory
+    mov s0, ctx
+    add s0, CTX_ARENA_S
+    mov r0, s0
+    set r1, 64
+    call arena_alloc
+    mov s3, r0
+    set r0, 0x77
+    st1 [s3 + 17], r0
+    mov r0, s0
+    call arena_wipe
+    mov r0, s0
+    set r1, 64
+    call arena_alloc
+    jne r0, s3, .fail                       ; must reuse same address
+    ld1 r1, [r0 + 17]
+    jne r1, 0, .fail                        ; must be re-zeroed
+
+    ; 5. Test growable byte buffer across multiple growths (10,000 bytes via buf_put1 + buf_put)
+    mov s0, ctx
+    add s0, CTX_OUT
+    set s1, 0
+.fill_buf:
+    mov r0, s0
+    mov r1, s1
+    and r1, 255
+    call buf_put1
+    add s1, 1
+    jb s1, 10000, .fill_buf
+
+    ; Append "hello" via buf_put
+    mov r0, s0
+    lea r1, str_hello
+    set r2, 5
+    call buf_put
+
+    ld r0, [s0 + BUF_LEN]
+    jne r0, 10005, .fail
+
+    ; Verify every byte of the 10,000-byte ramp
+    ld s2, [s0 + BUF_DATA]
+    set s1, 0
+.chk_buf:
+    mov r0, s2
+    add r0, s1
+    ld1 r0, [r0 + 0]
+    mov r1, s1
+    and r1, 255
+    jne r0, r1, .fail
+    add s1, 1
+    jb s1, 10000, .chk_buf
+
+    ; Verify trailing "hello" with mem_eq
+    mov r0, s2
+    add r0, 10000
+    lea r1, str_hello
+    set r2, 5
+    call mem_eq
+    jne r0, 1, .fail
+
+    ; Verify mem_eq returns 0 on mismatch
+    mov r0, s2
+    add r0, 9999
+    lea r1, str_hello
+    set r2, 5
+    call mem_eq
+    jne r0, 0, .fail
+
+    ; Success: write "mem ok\n"
+    set r0, 1
+    lea r1, str_ok
+    set r2, 7
+    dev DEV_WRITE
+    return
+
+.fail:
+    set r0, 1
+    dev DEV_EXIT
+
+str_hello:
+    emit 1, "hello", 0
+str_ok:
+    emit 1, "mem ok", 10
+align 4

@@ -1,0 +1,133 @@
+; x64-on-a64.fi – Static translation sketch: x86-64 source -> AArch64 machine code.
+;
+; Layer: source-to-source translation rules over `a64.fi` (see PLAN M6b).
+; Scope: 64-bit integer register/memory ops and signed/equality branches.
+; NOT handled: carry/overflow flags, memory ordering, stack layout, syscalls,
+; narrower operand sizes.
+;
+; Flag discipline (ghost registers, SPEC §5.2):
+;   x86-64 updates flags on almost every arithmetic op; AArch64 does not unless
+;   the S-bit form is used. Two ghost registers track what can be vouched for:
+;     fl  – known (1) when AArch64 NZCV holds the exact x86 flags (after `cmp`)
+;     zr  – known (register) when x86 ZF mirrors whether that register is zero
+;   Both ghosts are automatically forgotten at every label (control-flow merge).
+;   Any conditional jump whose flags cannot be vouched for fails with `assert`.
+
+include "a64.fi"
+
+; ---- Register map (x86-64 GPRs -> AArch64 GPRs) ----
+
+let rax : reg = x0
+let rcx : reg = x1
+let rdx : reg = x2
+let rbx : reg = x3
+let rsi : reg = x4
+let rdi : reg = x5
+
+; ---- Ghost-flag maintenance helpers ----
+
+@says "writing register d invalidates `zr` if `zr` was tracking d"
+rule x.wrote d
+    if known(zr)
+        if zr == d
+            ghost zr = ?
+        end
+    end
+end
+
+@says "arithmetic result in d: full flags unknown, zero flag mirrors d"
+rule x.result d
+    ghost fl = ?
+    ghost zr = d
+end
+
+; ---- Data movement ----
+
+@says "move immediate/register: delegates to a64 mov and updates ghost `zr`"
+rule mov d:reg, v
+    next mov d, v
+    x.wrote d
+end
+
+rule mov d:reg, [b:reg + o]
+    ldr d, [b + o]
+    x.wrote d
+end
+
+rule mov [b:reg + o], s:reg => str s, [b + o]
+
+; ---- Arithmetic ----
+
+rule add d:reg, v
+    add d, d, v
+    x.result d
+end
+
+rule sub d:reg, v
+    sub d, d, v
+    x.result d
+end
+
+rule add d:reg, s:reg
+    add d, d, s
+    x.result d
+end
+
+rule sub d:reg, s:reg
+    sub d, d, s
+    x.result d
+end
+
+rule xor d:reg, s:reg
+    eor d, d, s
+    x.result d
+end
+
+@says "x86 imul leaves ZF undefined; forget both flag ghosts"
+rule imul d:reg, s:reg
+    mul d, d, s
+    ghost fl = ?
+    ghost zr = ?
+end
+
+@says "compare sets AArch64 NZCV; `fl` becomes known"
+rule cmp a:reg, b
+    next cmp a, b
+    ghost fl = 1
+    ghost zr = ?
+end
+
+; ---- Branches ----
+
+@says "signed/ordered branch: requires `fl` (live NZCV from cmp)"
+rule x.j cc, t
+    assert known(fl), "flags are not known here"
+    cc t
+end
+
+@says "zero-flag branch: use NZCV if `fl` is known, else cbz/cbnz on `zr`"
+rule x.jz with, without, t
+    if known(fl)
+        with t
+    else
+        assert known(zr), "flags are not known here"
+        without zr, t
+    end
+end
+
+rule jmp t => b t
+rule je  t => x.jz b.eq, cbz, t
+rule jne t => x.jz b.ne, cbnz, t
+rule jl  t => x.j b.lt, t
+rule jge t => x.j b.ge, t
+
+; ---- Peephole shape ----
+
+@says "fuse `cmp reg, 0; je target` into a single AArch64 `cbz` (forgets `fl`, sets `zr`)"
+rule
+    cmp a:reg, 0
+    je t
+=>
+    cbz a, t
+    x.result a
+end

@@ -1,0 +1,106 @@
+; wasm.fi – WebAssembly binary format as a native target (seed; see GROWTH.md §4.1).
+;
+; Layer: native target rules (no Lira host lowering).
+;
+; Design note:
+;   LEB128 (`uleb`, `sleb`) is an encoding preference, so it uses `|` arms and
+;   ratchets to wider forms if a forward-referenced section size grows. Because
+;   over-long LEB128 (up to 5 bytes for u32/i32) is valid WebAssembly, ratcheting
+;   is always sound without needing `if`.
+
+; ---- Variable-length integers (LEB128) ----
+
+@says "unsigned 32-bit LEB128; ratchets to wider form as value grows"
+@from "WebAssembly Core Spec 2.0, §5.2.2 Integers (uN)"
+rule uleb n
+| (n >> 7) == 0  => emit 1, n
+| (n >> 14) == 0 => emit 1, (n&127)|128, n>>7
+| (n >> 21) == 0 => emit 1, (n&127)|128, ((n>>7)&127)|128, n>>14
+| (n >> 32) == 0 => emit 1, (n&127)|128, ((n>>7)&127)|128, ((n>>14)&127)|128, ((n>>21)&127)|128, n>>28
+end
+
+@says "signed 32-bit LEB128; ratchets to wider form as value grows"
+@from "WebAssembly Core Spec 2.0, §5.2.2 Integers (sN)"
+rule sleb n
+| fits(7, n)  => emit 1, n&127
+| fits(14, n) => emit 1, (n&127)|128, (n>>7)&127
+| fits(21, n) => emit 1, (n&127)|128, ((n>>7)&127)|128, (n>>14)&127
+| fits(32, n) => emit 1, (n&127)|128, ((n>>7)&127)|128, ((n>>14)&127)|128, ((n>>21)&127)|128, (n>>28)&127
+end
+
+; ---- Module structure ----
+
+@says "WebAssembly module magic (\\0asm) and version 1"
+@from "WebAssembly Core Spec 2.0, §5.5.16 Modules"
+rule wasm => emit 1, 0, "asm", 1, 0, 0, 0
+
+@says "section header: 1-byte id followed by uleb byte length"
+@from "WebAssembly Core Spec 2.0, §5.5.2 Sections"
+rule section id, size
+    emit 1, id
+    uleb size
+end
+
+@says "UTF-8 name: uleb byte length followed by raw bytes"
+@from "WebAssembly Core Spec 2.0, §5.2.4 Names"
+rule name s
+    uleb len(s)
+    emit 1, s
+end
+
+; ---- Value and block types ----
+
+let i32  = 0x7F                             ; numtype i32
+let i64  = 0x7E                             ; numtype i64
+let void = 0x40                             ; empty blocktype
+
+; ---- Instructions ----
+
+@from "WebAssembly Core Spec 2.0, §5.4.4 Variable Instructions (local.get: 0x20)"
+rule local.get n
+    emit 1, 0x20
+    uleb n
+end
+
+@from "WebAssembly Core Spec 2.0, §5.4.4 Variable Instructions (local.set: 0x21)"
+rule local.set n
+    emit 1, 0x21
+    uleb n
+end
+
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.const: 0x41)"
+rule i32.const n
+    emit 1, 0x41
+    sleb n
+end
+
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.add: 0x6A)"
+rule i32.add => emit 1, 0x6A
+
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.sub: 0x6B)"
+rule i32.sub => emit 1, 0x6B
+
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.eqz: 0x45)"
+rule i32.eqz => emit 1, 0x45
+
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (block: 0x02)"
+rule block t => emit 1, 0x02, t
+
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (loop: 0x03)"
+rule loop t => emit 1, 0x03, t
+
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (br: 0x0C)"
+rule br n
+    emit 1, 0x0C
+    uleb n
+end
+
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (br_if: 0x0D)"
+rule br_if n
+    emit 1, 0x0D
+    uleb n
+end
+
+@says "WebAssembly `end` opcode (0x0B), renamed because `end` is a Fiat core word (GROWTH G4)"
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (end: 0x0B)"
+rule finish => emit 1, 0x0B

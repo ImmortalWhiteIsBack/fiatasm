@@ -1,0 +1,35 @@
+; nested loops as a library shape, portable Lira: prints 3 x 4 stars in rows
+rule
+    while x:reg
+    body...
+    done
+=>
+    jmp .test
+.top:
+    body...
+.test:
+    jne x, 0, .top
+end
+rule putc c
+    mov r0, ctx
+    add r0, 1024
+    set r1, c
+    st1 [r0 + 0], r1
+    mov r1, r0
+    set r0, 1
+    set r2, 1
+    dev DEV_WRITE
+end
+main:
+    begin
+    set s0, 3
+    while s0
+        set s1, 4
+        while s1
+            putc '*'
+            sub s1, 1
+        done
+        putc 10
+        sub s0, 1
+    done
+    return

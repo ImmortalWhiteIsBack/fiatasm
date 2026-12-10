@@ -1,0 +1,27 @@
+# Decisions
+
+Newest first. Date, what, why, what would change it.
+
+- 2026-12-10. Apache 2.0 licence (`LICENSE`). Owner confirmed. Would change only by owner decision.
+- 2026-12-10. Adopt agentic guidance principles from `yrashk/ycxx`: `docs/LESSONS.md`, `STATUS.md` as one-place-per-fact, anti-bureaucracy-loop rule, no lost follow-ups, fast two-loop testing. Keeps multi-session work recoverable without process drag.
+- 2026-12-10. Document `.fi` files thoroughly: file headers with layer/ABI/register contracts, `@says` on non-obvious rules, `@from` on native encodings, register contracts on Lira functions. Owner's requirement; annotations are inert so bytes and rule identities do not change.
+- 2026-12-10. Bounds-check `dev.arg(i)` against `argc` in `lib/linux.fi`. Without it, `i > argc` reads into `envp` instead of returning 0 as `SPEC.md` §8 requires.
+- 2026-12-10. Bootstrap in C, not Python. Owner's decision: fewest dependencies. Python stays as the lab, where tracing is cheap to write and a second implementation catches mistakes.
+- 2026-12-10. Tuning is ordinary rules laid over a program. Owner's insight. Cost: an overlay can be wrong where the old selection-only file could not. Gain: one concept fewer, and no second language.
+- 2026-12-10. Shapes (rules over several statements) and ghosts (compile-time state). Owner's requirement. Ghost memory also settles accumulation and counters.
+- 2026-12-10. Ghost registers are forgotten at labels, ghost memory is not. Machine facts do not survive control arriving from elsewhere; program facts do.
+- 2026-12-10. A rule with no applicable arm falls through to the one it outranks. Needed for overlays, and better for libraries too.
+- 2026-12-10. NVIDIA means Tile IR bytecode, not PTX. Owner's decision. Would change if tiles prove a poor fit for the kernels wanted.
+- 2026-12-10. Trace, tuning and annotations as in ycxx, from the start. Owner's requirement: always understand what is going on.
+- 2026-12-10. Annotations are inert and excluded from rule identity. Otherwise documenting a rule would invalidate caches and tuning.
+
+- 2026-12-10. Three explicit layers: Lira → native → bytes. Owner's requirement. The native layer is usable by hand.
+- 2026-12-10. `|` is preference with a ratchet, `if` is fact without one. One construct for both gave wrong results.
+- 2026-12-10. Rounds restart from nothing on every build. Otherwise bytes depend on edit history.
+- 2026-12-10. Devices are C-ABI function pointers. One mechanism serves standalone, library and daemon.
+
+# Failed approaches
+
+- A separate tuning language (`prefer`, `supplement`). Rules already said it.
+- One ratcheted guard for both encodings and conditions (`tests/cases.txt: ratchet-sticks`).
+- A general rule written after a specific one: `mul d, v` after `mul d:reg, s:reg` recursed forever.

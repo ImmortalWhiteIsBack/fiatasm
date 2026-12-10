@@ -1,0 +1,787 @@
+# Conformance cases. Every Fiat binary must pass all of them, starting with seed/fiat0.py.
+# === name          then source, then --- and expected bytes as hex, or ! and a required substring of the diagnostic
+=== empty
+---
+=== emit-widths
+emit 1, 1, 255, -1
+emit 2, 0x1234
+emit 4, 1
+emit 8, -1
+---
+01ffff341201000000ffffffffffffffff
+=== emit-string
+emit 1, "ab", 10
+emit 2, "a"
+---
+61620a6100
+=== emit-range
+emit 1, 256
+--- ! does not fit
+=== emit-range-neg
+emit 1, -129
+--- ! does not fit
+=== emit-bad-width
+emit 3, 0
+--- ! width
+=== precedence
+emit 1, 2+3*4, (2+3)*4, 1|2^3&1, 1<<2+1, 7-2-1, -3&15, !0, ~0&255
+---
+0e14030804 0d01ff
+=== compare
+emit 1, 1<2, 2<=1, 1==1, 1!=1, -1<0, 3>=3
+---
+010001000101
+=== division-truncates
+emit 1, 0-7/2, (0-7)/2, (0-7)%2, 7%-2
+---
+fdfdff01
+=== division-by-zero
+emit 1, 1/0
+--- ! division by zero
+=== shift-arithmetic
+emit 1, (0-8)>>1
+---
+fc
+=== wrap64
+emit 8, 0x7FFFFFFFFFFFFFFF+1
+---
+0000000000000080
+=== number-forms
+emit 1, 0x1f, 0b101, 1_0, 'A'
+---
+1f050a41
+=== let-backward
+let a = 5
+emit 1, a
+---
+05
+=== let-forward
+emit 1, a
+let a = 5
+---
+05
+=== let-chain
+let a = b + 1
+let b = c + 1
+let c = 1
+emit 1, a
+---
+03
+=== let-twice
+let a = 1
+let a = 1
+--- ! decreed twice
+=== undefined
+emit 1, nope
+--- ! unknown value
+=== let-undefined
+let a = nope
+--- ! unknown value
+=== let-cycle
+let a = b + 1
+let b = a
+--- ! unknown value
+=== label
+emit 1, 0
+x:
+emit 1, x
+---
+0001
+=== label-forward
+emit 1, x
+x:
+---
+01
+=== org
+org 0x10
+x:
+emit 1, x, $
+---
+1010
+=== dollar-is-statement-start
+emit 1, 0, $, $
+---
+000000
+=== dollar-in-rule
+rule r
+    emit 1, 9
+    emit 1, $
+end
+emit 1, 7
+r
+---
+070901
+=== local-labels
+a:
+.x:
+emit 1, .x
+b:
+.x:
+emit 1, .x, a.x
+---
+000100
+=== rule-local-labels
+rule r
+    emit 1, .e - $
+    fill 2
+.e:
+end
+r
+r
+---
+030000030000
+=== fill
+fill 2
+fill 2, 7
+---
+00000707
+=== assert-ok
+assert 1
+---
+=== assert-fails
+assert x == 2, "why"
+x:
+--- ! assert failed
+=== if-else
+let a = 3
+if a == 3
+    emit 1, 1
+else
+    emit 1, 2
+end
+if a == 4
+    emit 1, 3
+end
+---
+01
+=== if-nested
+if 1
+    if 0
+        emit 1, 1
+    else
+        emit 1, 2
+    end
+end
+---
+02
+=== if-forward
+if far > 3
+    emit 1, 1
+else
+    emit 1, 2
+end
+fill 8
+far:
+---
+010000000000000000
+=== if-unknown
+if nope
+    emit 1, 1
+end
+--- ! unknown
+=== liar
+if x == 0
+    let x = 1
+else
+    let x = 0
+end
+--- ! counterfeit
+=== rule-oneline
+rule nop => emit 1, 0x90
+nop
+---
+90
+=== rule-none
+bogus 1
+--- ! no rule
+=== rule-no-match
+rule r a, b => emit 1, a, b
+r 1
+--- ! no rule
+=== rule-later-outranks
+rule r a => emit 1, 1
+rule r a => emit 1, 2
+r 0
+---
+02
+=== rule-falls-back
+rule r a => emit 1, 1
+rule r [a] => emit 1, 2
+r 0
+r [0]
+---
+0102
+=== rule-scope-is-forward
+rule r => emit 1, 1
+r
+rule r => emit 1, 2
+r
+---
+0102
+=== rule-class
+rule r a => emit 1, 0
+rule r a:reg => emit 1, a
+let q : reg = 5
+r q
+r 9
+---
+0500
+=== rule-class-alias
+let a : reg = 3
+let b : reg = a
+rule r x:reg => emit 1, x
+r b
+---
+03
+=== rule-literal-word
+rule mov "byte" x => emit 1, x
+rule mov "word" x => emit 2, x
+mov byte 1
+mov word 1
+---
+010100
+=== capture-grouping
+rule r a => emit 1, a*2
+r 1+2
+---
+06
+=== capture-grouping-nested
+rule s a, b => emit 1, a*b
+rule r a => s a, 2
+r 1+2
+---
+06
+=== capture-operand-dissolves
+rule in [a] => emit 1, a
+rule in a => emit 1, 255
+rule in [a] => emit 1, a
+rule out m => in m
+out [4]
+---
+04
+=== capture-dollar-is-callers
+rule r a
+    emit 1, 0
+    emit 1, a
+end
+emit 1, 0
+r $
+---
+000001
+=== arms-in-order
+rule r v
+| v < 10 => emit 1, 1
+| v < 20 => emit 1, 2
+| => emit 1, 3
+end
+r 5
+r 15
+r 25
+---
+010203
+=== arms-none
+rule r v
+| v < 10 => emit 1, 1
+end
+r 11
+--- ! no arm
+=== arm-grows
+rule jmp t
+| fits(8, t - $ - 2) => emit 1, 0xEB, t - $ - 2
+|
+    emit 1, 0xE9
+    emit 4, t - $ - 5
+end
+jmp x
+fill 3
+x:
+---
+eb03000000
+=== arm-long
+rule jmp t
+| fits(8, t - $ - 2) => emit 1, 0xEB, t - $ - 2
+|
+    emit 1, 0xE9
+    emit 4, t - $ - 5
+end
+jmp x
+fill 128
+x:
+fill 0
+emit 1, 1
+--- *e980000000
+=== ratchet-sticks
+rule pref v
+| v <= 4 => emit 1, "s"
+| => emit 1, "B"
+end
+rule exact v
+    if v <= 4
+        emit 1, "s"
+    else
+        emit 1, "B"
+    end
+end
+rule grow t
+| fits(8, t - $) => emit 1, 0
+| => emit 4, 0
+end
+let gap = 6 - p
+grow far
+p:
+pref gap
+exact gap
+fill 130
+far:
+--- *0000000042 73
+=== recursion
+rule count n
+    if n > 0
+        emit 1, n
+        count n - 1
+    end
+end
+count 3
+---
+030201
+=== recursion-unbounded
+rule r => r
+r
+--- ! nest too deep
+=== stray-end
+end
+--- ! stray
+=== no-end
+if 1
+emit 1, 1
+--- ! no end
+=== bad-char
+emit 1, `
+--- ! bad character
+=== annotation-is-inert
+@says "nothing happens"
+@from "SPEC 13" 1 2
+rule nop => emit 1, 0x90
+@why "because"
+nop
+---
+90
+=== annotation-malformed
+@ 1
+emit 1, 1
+--- ! annotation
+=== shape-two-become-one
+rule a => emit 1, 1
+rule b => emit 1, 2
+rule
+    a
+    b
+=>
+    emit 1, 9
+end
+a
+b
+a
+a
+b
+b
+---
+09010902
+=== shape-broken-by-label
+rule a => emit 1, 1
+rule b => emit 1, 2
+rule
+    a
+    b
+=>
+    emit 1, 9
+end
+a
+x:
+b
+---
+0102
+=== shape-captures-must-agree
+rule ld x => emit 1, x
+rule st x => emit 1, x
+rule
+    ld x
+    st x
+=>
+    emit 1, 9, x
+end
+ld 1
+st 1
+ld 1
+st 2
+---
+09010102
+=== shape-guard
+rule a n => emit 1, n
+rule
+    a x
+    a y
+=> if y == x + 1
+    emit 1, 0xEE
+end
+a 1
+a 2
+a 1
+a 3
+---
+ee0103
+=== shape-in-rule-body
+rule a => emit 1, 1
+rule b => emit 1, 2
+rule
+    a
+    b
+=>
+    emit 1, 9
+end
+rule both
+    a
+    b
+end
+both
+---
+09
+=== shape-open-run
+rule
+    twice
+    body...
+    done
+=>
+    body...
+    emit 1, 0xFF
+    body...
+end
+twice
+emit 1, 1
+emit 1, 2
+done
+---
+0102ff0102
+=== shape-nests
+rule
+    box
+    body...
+    done
+=>
+    emit 1, 0xA
+    body...
+    emit 1, 0xB
+end
+box
+emit 1, 1
+box
+emit 1, 2
+done
+emit 1, 3
+done
+---
+0a010a020b030b
+=== shape-own-labels
+rule
+    skip
+    body...
+    done
+=>
+    emit 1, .e - $
+    body...
+.e:
+end
+skip
+emit 1, 7, 7
+done
+skip
+done
+---
+03070701
+=== shape-bad
+rule
+    body...
+    done
+=>
+    body...
+end
+--- ! begins and ends
+=== ghost-register
+ghost g = 5
+emit 1, g
+ghost g = g + 1
+emit 1, g
+---
+0506
+=== ghost-register-forgets-at-label
+ghost g = 5
+x:
+emit 1, known(g)
+---
+00
+=== ghost-unknown-read
+ghost g = 5
+x:
+emit 1, g
+--- ! unknown value
+=== ghost-forget
+ghost g = 5
+ghost g = ?
+emit 1, known(g)
+---
+00
+=== ghost-carries-class
+let q : reg = 4
+rule r x => emit 1, 0xFF
+rule r x:reg => emit 1, x
+ghost g = q
+r g
+---
+04
+=== ghost-memory-survives-labels
+ghost m[3] = 7
+x:
+emit 1, m[3], known(m[3]), known(m[4])
+---
+070100
+=== ghost-counter
+ghost n[0] = 0
+rule id
+    emit 1, n[0]
+    ghost n[0] = n[0] + 1
+end
+id
+id
+id
+---
+000102
+=== ghost-last-looks-ahead
+emit 1, last(n[0])
+ghost n[0] = 1
+ghost n[0] = n[0] + 1
+---
+02
+=== ghost-string-pool
+emit 1, last(n[0])
+ghost n[0] = 0
+ghost at[0] = 0
+rule str s
+    emit 1, pool + at[0]
+    ghost text[n[0]] = s
+    ghost at[0] = at[0] + len(s) + 1
+    ghost n[0] = n[0] + 1
+end
+rule dump i
+    if i < n[0]
+        emit 1, text[i], 0
+        dump i + 1
+    end
+end
+str "ab"
+str "c"
+pool:
+dump 0
+---
+02030661620063 00
+=== ghost-liar
+if last(n[0]) == 1
+    ghost n[0] = 2
+else
+    ghost n[0] = 1
+end
+--- ! counterfeit
+=== rule-falls-through
+rule r v => emit 1, 1
+rule r v
+| v == 0 => emit 1, 2
+end
+r 0
+r 5
+---
+0201
+=== next-calls-what-it-outranks
+rule r v => emit 1, v
+rule r v
+    emit 1, 0xAA
+    next r v + 1
+end
+r 5
+---
+aa06
+=== gap-bounds
+rule n x => emit 1, x
+rule a => emit 1, 0xAA
+rule b => emit 1, 0xBB
+rule
+    a
+    g... 1, 2
+    b
+=>
+    emit 1, 0xEE
+    g...
+end
+a
+n 1
+b
+a
+n 1
+n 2
+b
+a
+b
+a
+n 1
+n 2
+n 3
+b
+---
+ee01ee0102aabbaa010203bb
+=== gap-backtracks
+rule n x => emit 1, x
+rule a => emit 1, 0xAA
+rule b => emit 1, 0xBB
+rule c => emit 1, 0xCC
+rule
+    a
+    g... 0, 9
+    b
+    c
+=>
+    emit 1, 0xEE
+    g...
+end
+a
+b
+n 1
+b
+c
+---
+eebb01
+=== gap-two
+rule n x => emit 1, x
+rule
+    n 1
+    g... 0, 3
+    n 5
+    h... 1, 3
+    n 9
+=>
+    h...
+    emit 1, 0xEE
+    g...
+end
+n 1
+n 2
+n 5
+n 6
+n 7
+n 9
+---
+0607ee02
+=== gap-forbids-statement
+rule n x => emit 1, x
+rule
+    n 1
+    g... 0, 5
+    ! n 3
+    n 9
+=>
+    emit 1, 0xEE
+end
+n 1
+n 2
+n 9
+n 1
+n 3
+n 9
+---
+ee010309
+=== gap-forbids-label
+rule n x => emit 1, x
+rule
+    n 1
+    g... 0, 5
+    ! l:
+    n 9
+=>
+    emit 1, 0xEE
+end
+n 1
+x:
+n 9
+n 1
+n 9
+---
+0109ee
+=== gap-forbids-mention
+let q : reg = 1
+let alias : reg = 1
+let p : reg = 2
+rule st x:reg => emit 1, 0xA0 + x
+rule use x => emit 1, x
+rule ld x:reg => emit 1, 0xB0 + x
+rule
+    st x:reg
+    g... 0, 5
+    ! has x
+    ld x
+=>
+    emit 1, 0xEE
+    g...
+end
+st q
+use p
+ld q
+st q
+use alias
+ld q
+st q
+use 2 + q
+ld q
+---
+ee02a101b1a103b1
+=== gap-leaves-blocks-alone
+rule n x => emit 1, x
+rule
+    n 1
+    g... 0, 5
+    n 9
+=>
+    emit 1, 0xEE
+end
+n 1
+if 1
+    n 2
+end
+n 9
+---
+010209
+=== gap-bad
+rule
+    a
+    g... 3, 1
+    b
+=>
+    a
+end
+--- ! MIN, MAX
+=== gap-stray-forbid
+rule
+    a
+    ! has x
+    b
+=>
+    a
+end
+--- ! follows a gap
+=== fits-edge-width
+emit 1, fits(0, 0), fits(-1, 0), fits(64, 0), fits(1, -1), fits(1, 0), fits(1, 1)
+---
+000001010100
+=== arg-unknown
+emit 1, len(arg(missing))
+--- ! unknown
+=== file-non-bytes
+emit 1, len(file(123))
+--- ! unknown
+

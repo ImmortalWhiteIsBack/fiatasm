@@ -1,0 +1,34 @@
+; elf.fi – Minimal static ELF64 executable header (single RWX PT_LOAD segment).
+;
+; Layer: binary format (target-neutral; requires ELF_MACHINE from lira-*.fi).
+;
+; Contract – the including program must decree:
+;   ELF_MACHINE : e_machine constant (62 for x86-64, 183 for AArch64)
+;   start       : entry-point label (typically from linux.fi)
+;   image_end   : label at end of file-backed bytes
+;   bss_end     : label at end of zero-filled memory (bss_end >= image_end)
+;
+; Layout:
+;   [0x00..0x3F] 64-byte Elf64_Ehdr (ET_EXEC, 1 program header at offset 64)
+;   [0x40..0x77] 56-byte Elf64_Phdr (PT_LOAD, PF_R|PF_W|PF_X, vaddr = BASE)
+;   [0x78..    ] code and data
+;
+; Note: separate R / RX / RW segments and real .bss land in PLAN M5.
+
+let BASE = 0x400000
+org BASE
+image:
+
+; Elf64_Ehdr (64 bytes)
+emit 1, 0x7F, "ELF", 2, 1, 1               ; EI_MAG, ELFCLASS64, ELFDATA2LSB, EV_CURRENT
+fill 9                                      ; EI_OSABI..EI_PAD (zeroed)
+emit 2, 2, ELF_MACHINE                      ; e_type = ET_EXEC (2), e_machine
+emit 4, 1                                   ; e_version = EV_CURRENT (1)
+emit 8, start, 64, 0                        ; e_entry, e_phoff = 64, e_shoff = 0
+emit 4, 0                                   ; e_flags = 0
+emit 2, 64, 56, 1, 0, 0, 0                  ; e_ehsize, e_phentsize, e_phnum=1, sh* = 0
+
+; Elf64_Phdr (56 bytes)
+emit 4, 1, 7                                ; p_type = PT_LOAD (1), p_flags = PF_R|PF_W|PF_X (7)
+emit 8, 0, BASE, BASE, image_end - image, bss_end - image, 0x1000
+                                            ; p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align

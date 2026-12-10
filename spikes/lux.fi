@@ -1,0 +1,10 @@
+main:
+    begin
+    set r0, 1
+    lea r1, msg
+    set r2, msg_end - msg
+    dev DEV_WRITE
+    return
+msg:
+emit 1, "fiat lux", 10
+msg_end:

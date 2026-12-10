@@ -1,0 +1,34 @@
+; state.fi – Engine state layout inside `ctx` for self-hosted Fiat (SPEC §§7–9).
+;
+; Layer: portable Lira constants (included by all `src/*.fi` modules).
+;
+; Memory layout at `ctx` (4096-byte page allocated by `linux.fi` or host):
+;   [0x000..0x07F]  fiat_dev table (16 * 8-byte C-ABI function pointers)
+;   [0x080..0x0FF]  reserved / small scratch
+;   [0x100..0x107]  CTX_SP (Linux initial stack pointer, owned by `linux.fi`)
+;   [0x200..0x21F]  CTX_ARENA_P  – permanent arena (4 qwords: p, left, base, cap)
+;   [0x220..0x23F]  CTX_ARENA_S  – per-cell scratch arena (4 qwords: p, left, base, cap)
+;   [0x240..0x257]  CTX_OUT      – output byte buffer (3 qwords: data, len, cap)
+;   [0x258..0x26F]  CTX_ERRS     – diagnostics buffer (3 qwords: data, len, cap)
+;
+; All fields are 8-byte aligned so portable Lira loads/stores are naturally aligned
+; on both x86-64 and AArch64.
+
+; ---- Arena struct (32 bytes) ----
+let ARENA_P    = 0                          ; current allocation cursor
+let ARENA_LEFT = 8                          ; bytes remaining in current chunk
+let ARENA_BASE = 16                         ; base pointer of newest chunk
+let ARENA_CAP  = 24                         ; usable capacity of newest chunk
+let ARENA_SIZE = 32
+
+; ---- Growable byte buffer struct (24 bytes) ----
+let BUF_DATA   = 0                          ; backing memory pointer
+let BUF_LEN    = 8                          ; current byte length
+let BUF_CAP    = 16                         ; allocated capacity in bytes
+let BUF_SIZE   = 24
+
+; ---- Offsets inside `ctx` ----
+let CTX_ARENA_P = 0x200
+let CTX_ARENA_S = 0x220
+let CTX_OUT     = 0x240
+let CTX_ERRS    = 0x258

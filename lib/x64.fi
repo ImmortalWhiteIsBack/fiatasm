@@ -1,0 +1,252 @@
+; x64.fi – x86-64 native instruction subset, by decree (long mode, 64-bit operands).
+;
+; Layer: native target rules. Usable directly by hand or underneath `lira-x64.fi`.
+; Breadth: minimal subset for Lira lowering and spikes; full ISA lands in PLAN M4.
+;
+; Conventions & invariants:
+;   - Registers are decreed with class `reg` (encoding 0..15).
+;   - `r11` is reserved as scratch by `x.imm` when an immediate exceeds 32 signed bits.
+;   - Rule precedence (SPEC §5): later rules outrank earlier ones under the same head,
+;     so general immediate forms are written before register-class or memory forms.
+;   - Variable-length encodings (`x.mem`, `x.imm`, `x.jcc`, `mov`, `jmp`) use `|` arms
+;     (shortest first) so forward references ratchet cleanly during settling.
+
+; ---- 64-bit general-purpose registers (encoding 0..15) ----
+
+let rax : reg = 0
+let rcx : reg = 1
+let rdx : reg = 2
+let rbx : reg = 3
+let rsp : reg = 4
+let rbp : reg = 5
+let rsi : reg = 6
+let rdi : reg = 7
+let r8  : reg = 8
+let r9  : reg = 9
+let r10 : reg = 10
+let r11 : reg = 11
+let r12 : reg = 12
+let r13 : reg = 13
+let r14 : reg = 14
+let r15 : reg = 15
+
+; ---- Internal encoding helpers ----
+
+@says "REX.W + opcode + ModRM(mod=11, reg=r, rm=b)"
+@from "Intel SDM vol 2A, §2.1 Instruction Format (REX, ModRM)"
+rule x.rr op, r, b => emit 1, 0x48|((r>>3)<<2)|(b>>3), op, 0xC0|((r&7)<<3)|(b&7)
+
+@says "SIB byte (0x24 = [rsp/r12]) required whenever base low 3 bits == 4"
+@from "Intel SDM vol 2A, §2.1.5 Table 2-2 (32/64-bit ModRM + SIB)"
+rule x.sib b
+  if (b&7) == 4
+    emit 1, 0x24
+  end
+end
+
+@says "ModRM + optional SIB + disp8 or disp32 for [b + o]"
+@from "Intel SDM vol 2A, §2.1.5 Table 2-2 (ModRM disp8/disp32)"
+rule x.mem r, b, o
+| fits(8, o)
+    emit 1, 0x40|((r&7)<<3)|(b&7)
+    x.sib b
+    emit 1, o
+|
+    emit 1, 0x80|((r&7)<<3)|(b&7)
+    x.sib b
+    emit 4, o
+end
+
+@says "REX(w) + opcode + ModRM/SIB/disp for register-memory instruction"
+@from "Intel SDM vol 2A, §2.1 Instruction Format"
+rule x.rm w, op, r, b, o
+    emit 1, w|((r>>3)<<2)|(b>>3), op
+    x.mem r, b, o
+end
+
+@says "ALU reg, imm: 8-bit sign-extended (0x83), 32-bit (0x81), or 64-bit via r11"
+@clobbers r11
+@from "Intel SDM vol 2A, Group 1 opcodes 81 /n id, 83 /n ib"
+rule x.imm n, op, d, v
+| fits(8, v)
+    emit 1, 0x48|(d>>3), 0x83, 0xC0|(n<<3)|(d&7), v
+| fits(32, v)
+    emit 1, 0x48|(d>>3), 0x81, 0xC0|(n<<3)|(d&7)
+    emit 4, v
+|
+    mov r11, v
+    x.rr op, r11, d
+end
+
+@says "conditional jump: rel8 (0x70+cc) if in range, else rel32 (0x0F 0x80+cc)"
+@from "Intel SDM vol 2A, Jcc: 70+cc cb, 0F 80+cc cd"
+rule x.jcc cc, t
+| fits(8, t - $ - 2) => emit 1, 0x70|cc, t - $ - 2
+|
+    emit 1, 0x0F, 0x80|cc
+    emit 4, t - $ - 6
+end
+
+; ---- Data movement ----
+; General immediate form first; register and memory forms follow and outrank it.
+
+@says "move 64-bit immediate: sign-extended imm32 (C7 /0) or full imm64 (B8+rd)"
+@from "Intel SDM vol 2B, MOV: REX.W C7 /0 id, REX.W B8+rd io"
+rule mov d:reg, v
+| fits(32, v)
+    emit 1, 0x48|(d>>3), 0xC7, 0xC0|(d&7)
+    emit 4, v
+|
+    emit 1, 0x48|(d>>3), 0xB8|(d&7)
+    emit 8, v
+end
+
+@from "Intel SDM vol 2B, MOV: REX.W 89 /r"
+rule mov d:reg, s:reg => x.rr 0x89, s, d
+
+@from "Intel SDM vol 2B, MOV: REX.W 8B /r"
+rule mov d:reg, [b:reg + o] => x.rm 0x48, 0x8B, d, b, o
+
+@from "Intel SDM vol 2B, MOV: REX.W 89 /r"
+rule mov [b:reg + o], s:reg => x.rm 0x48, 0x89, s, b, o
+
+@says "32-bit load, zero-extended to 64 bits by x86-64 architecture"
+@from "Intel SDM vol 2B, MOV: 8B /r (32-bit)"
+rule mov4 d:reg, [b:reg + o] => x.rm 0x40, 0x8B, d, b, o
+
+@says "32-bit store of low dword of s"
+@from "Intel SDM vol 2B, MOV: 89 /r (32-bit)"
+rule mov4 [b:reg + o], s:reg => x.rm 0x40, 0x89, s, b, o
+
+@says "8-bit store of low byte of s (REX prefix 0x40 ensures uniform SIL/DIL/SPL/BPL)"
+@from "Intel SDM vol 2B, MOV: REX 88 /r"
+rule mov1 [b:reg + o], s:reg => x.rm 0x40, 0x88, s, b, o
+
+@says "8-bit load zero-extended to 64 bits"
+@from "Intel SDM vol 2B, MOVZX: REX.W 0F B6 /r"
+rule movzx1 d:reg, [b:reg + o]
+    emit 1, 0x48|((d>>3)<<2)|(b>>3), 0x0F, 0xB6
+    x.mem d, b, o
+end
+
+@says "RIP-relative effective address (ModRM mod=00 rm=101); disp32 from next instruction"
+@from "Intel SDM vol 2A, LEA: REX.W 8D /r (RIP-relative)"
+rule lea d:reg, t
+    emit 1, 0x48|((d>>3)<<2), 0x8D, 5|((d&7)<<3)
+    emit 4, t - $ - 7
+end
+
+; ---- Arithmetic and shifts ----
+
+@from "Intel SDM vol 2A, ADD: REX.W 81/83 /0"
+rule add d:reg, v => x.imm 0, 0x01, d, v
+@from "Intel SDM vol 2B, OR: REX.W 81/83 /1"
+rule or  d:reg, v => x.imm 1, 0x09, d, v
+@from "Intel SDM vol 2A, AND: REX.W 81/83 /4"
+rule and d:reg, v => x.imm 4, 0x21, d, v
+@from "Intel SDM vol 2B, SUB: REX.W 81/83 /5"
+rule sub d:reg, v => x.imm 5, 0x29, d, v
+@from "Intel SDM vol 2C, XOR: REX.W 81/83 /6"
+rule xor d:reg, v => x.imm 6, 0x31, d, v
+@from "Intel SDM vol 2A, CMP: REX.W 81/83 /7"
+rule cmp d:reg, v => x.imm 7, 0x39, d, v
+
+@from "Intel SDM vol 2A, ADD: REX.W 01 /r"
+rule add d:reg, s:reg => x.rr 0x01, s, d
+@from "Intel SDM vol 2B, OR: REX.W 09 /r"
+rule or  d:reg, s:reg => x.rr 0x09, s, d
+@from "Intel SDM vol 2A, AND: REX.W 21 /r"
+rule and d:reg, s:reg => x.rr 0x21, s, d
+@from "Intel SDM vol 2B, SUB: REX.W 29 /r"
+rule sub d:reg, s:reg => x.rr 0x29, s, d
+@from "Intel SDM vol 2C, XOR: REX.W 31 /r"
+rule xor d:reg, s:reg => x.rr 0x31, s, d
+@from "Intel SDM vol 2A, CMP: REX.W 39 /r"
+rule cmp d:reg, s:reg => x.rr 0x39, s, d
+
+@from "Intel SDM vol 2A, IMUL: REX.W 0F AF /r"
+rule imul d:reg, s:reg => emit 1, 0x48|((d>>3)<<2)|(s>>3), 0x0F, 0xAF, 0xC0|((d&7)<<3)|(s&7)
+
+@says "unsigned divide RDX:RAX by s -> quotient RAX, remainder RDX"
+@clobbers rax, rdx
+@from "Intel SDM vol 2A, DIV: REX.W F7 /6"
+rule div s:reg => emit 1, 0x48|(s>>3), 0xF7, 0xF0|(s&7)
+
+@from "Intel SDM vol 2B, SHL: REX.W C1 /4 ib"
+rule shl d:reg, n => emit 1, 0x48|(d>>3), 0xC1, 0xE0|(d&7), n
+@from "Intel SDM vol 2B, SHR: REX.W C1 /5 ib"
+rule shr d:reg, n => emit 1, 0x48|(d>>3), 0xC1, 0xE8|(d&7), n
+@from "Intel SDM vol 2B, SAR: REX.W C1 /7 ib"
+rule sar d:reg, n => emit 1, 0x48|(d>>3), 0xC1, 0xF8|(d&7), n
+
+; ---- Stack and control flow ----
+
+@from "Intel SDM vol 2B, PUSH: [REX.B] 50+rd"
+rule push r:reg => emit 1, 0x40|(r>>3), 0x50|(r&7)
+@from "Intel SDM vol 2B, POP: [REX.B] 58+rd"
+rule pop  r:reg => emit 1, 0x40|(r>>3), 0x58|(r&7)
+
+@from "Intel SDM vol 2A, JMP: EB cb"
+rule jmp.short t => emit 1, 0xEB, t - $ - 2
+@from "Intel SDM vol 2A, JMP: E9 cd"
+rule jmp.near t
+    emit 1, 0xE9
+    emit 4, t - $ - 5
+end
+@says "jump; displacement counts from the next instruction"
+@from "Intel SDM vol 2A, JMP: EB cb, E9 cd"
+rule jmp t
+| fits(8, t - $ - 2) => jmp.short t
+| => jmp.near t
+end
+
+@from "Intel SDM vol 2A, CALL: E8 cd"
+rule call t
+    emit 1, 0xE8
+    emit 4, t - $ - 5
+end
+
+@from "Intel SDM vol 2A, CALL: FF /2"
+rule call [b:reg + o]
+    emit 1, 0x40|(b>>3), 0xFF
+    x.mem 2, b, o
+end
+
+@from "Intel SDM vol 2B, RET: C3"
+rule ret => emit 1, 0xC3
+@from "Intel SDM vol 2B, SYSCALL: 0F 05"
+rule syscall => emit 1, 0x0F, 0x05
+
+; Conditional jumps (cc = 0..15)
+@from "Intel SDM vol 2A, Jcc (JO: cc=0)"
+rule jo  t => x.jcc 0, t
+@from "Intel SDM vol 2A, Jcc (JNO: cc=1)"
+rule jno t => x.jcc 1, t
+@from "Intel SDM vol 2A, Jcc (JB: cc=2)"
+rule jb  t => x.jcc 2, t
+@from "Intel SDM vol 2A, Jcc (JAE: cc=3)"
+rule jae t => x.jcc 3, t
+@from "Intel SDM vol 2A, Jcc (JE: cc=4)"
+rule je  t => x.jcc 4, t
+@from "Intel SDM vol 2A, Jcc (JNE: cc=5)"
+rule jne t => x.jcc 5, t
+@from "Intel SDM vol 2A, Jcc (JBE: cc=6)"
+rule jbe t => x.jcc 6, t
+@from "Intel SDM vol 2A, Jcc (JA: cc=7)"
+rule ja  t => x.jcc 7, t
+@from "Intel SDM vol 2A, Jcc (JS: cc=8)"
+rule js  t => x.jcc 8, t
+@from "Intel SDM vol 2A, Jcc (JNS: cc=9)"
+rule jns t => x.jcc 9, t
+@from "Intel SDM vol 2A, Jcc (JP: cc=10)"
+rule jp  t => x.jcc 10, t
+@from "Intel SDM vol 2A, Jcc (JNP: cc=11)"
+rule jnp t => x.jcc 11, t
+@from "Intel SDM vol 2A, Jcc (JL: cc=12)"
+rule jl  t => x.jcc 12, t
+@from "Intel SDM vol 2A, Jcc (JGE: cc=13)"
+rule jge t => x.jcc 13, t
+@from "Intel SDM vol 2A, Jcc (JLE: cc=14)"
+rule jle t => x.jcc 14, t
+@from "Intel SDM vol 2A, Jcc (JG: cc=15)"
+rule jg  t => x.jcc 15, t

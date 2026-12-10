@@ -1,0 +1,10 @@
+; the tokeniser as a position-independent library: C callable, devices supplied by the host
+include "../lib/lira-x64.fi"
+include "../lib/dev.fi"
+entry:
+    c.enter
+    call lex
+    st [ctx + 128], s2
+    mov r0, s3
+    c.leave
+include "lexer.fi"

@@ -1,0 +1,195 @@
+; lira-x64.fi – Portable Lira lowered to x86-64 (`x64.fi`).
+;
+; Layer: Lira -> native x86-64 (SPEC §7).
+;
+; Register mapping (chosen so r0..r3 match System V AMD64 C-ABI arguments):
+;   r0..r3 = rdi, rsi, rdx, rcx   (arguments, r0 result; volatile)
+;   r4..r6 = r8,  r9,  rax        (volatile)
+;   s0..s4 = rbx, rbp, r12..r14   (preserved by device calls)
+;   ctx    = r15                  (device table pointer; preserved by C ABI)
+;   t0, t1 = r10, r11             (lowering scratch; portable Lira never names them)
+;
+; Notes:
+;   - `mov`, `add`, `sub`, `and`, `or`, `xor`, `push`, `pop`, `jmp`, `call`,
+;     `shl`, `shr`, `sar`, `lea` pass straight through to `x64.fi`.
+;   - `dev N` aligns `rsp` to 16 bytes before calling `[ctx + N*8]` (SysV ABI),
+;     then copies `rax` to `r0` (`rdi`) and restores `rsp`.
+
+include "x64.fi"
+
+let r0  : reg = rdi
+let r1  : reg = rsi
+let r2  : reg = rdx
+let r3  : reg = rcx
+let r4  : reg = r8
+let r5  : reg = r9
+let r6  : reg = rax
+let s0  : reg = rbx
+let s1  : reg = rbp
+let s2  : reg = r12
+let s3  : reg = r13
+let s4  : reg = r14
+let ctx : reg = r15
+let t0  : reg = r10
+let t1  : reg = r11
+let ELF_MACHINE = 62                        ; EM_X86_64
+
+; ---- Data movement ----
+
+@says "d = constant. Lira never reads flags across statements, so lowering may destroy them"
+rule set d:reg, v => mov d, v
+rule ld  d:reg, [b:reg + o] => mov d, [b + o]
+rule ld4 d:reg, [b:reg + o] => mov4 d, [b + o]
+rule ld1 d:reg, [b:reg + o] => movzx1 d, [b + o]
+rule st  [b:reg + o], s:reg => mov [b + o], s
+rule st4 [b:reg + o], s:reg => mov4 [b + o], s
+rule st1 [b:reg + o], s:reg => mov1 [b + o], s
+
+; ---- Multiply and unsigned divide/remainder ----
+
+@says "multiply by immediate via t1; general form comes before reg-reg form"
+rule mul d:reg, v
+    mov t1, v
+    imul d, t1
+end
+rule mul d:reg, s:reg => imul d, s
+
+@says "unsigned divide/rem saving rax and rdx so d or s may alias r2 (rdx) or r6 (rax)"
+rule l.div d, s, from
+    push rax
+    push rdx
+    mov t1, s
+    mov rax, d
+    xor rdx, rdx
+    div t1
+    mov t1, from
+    pop rdx
+    pop rax
+    mov d, t1
+end
+rule div d:reg, s:reg => l.div d, s, rax
+rule rem d:reg, s:reg => l.div d, s, rdx
+
+; ---- Compare and branch (SPEC §7: portable Lira never uses cmp alone) ----
+
+rule jeq a:reg, b, t
+    cmp a, b
+    je t
+end
+rule jne a:reg, b, t
+    cmp a, b
+    jne t
+end
+rule jlt a:reg, b, t
+    cmp a, b
+    jl t
+end
+rule jge a:reg, b, t
+    cmp a, b
+    jge t
+end
+rule jle a:reg, b, t
+    cmp a, b
+    jle t
+end
+rule jgt a:reg, b, t
+    cmp a, b
+    jg t
+end
+rule jb  a:reg, b, t
+    cmp a, b
+    jb t
+end
+rule jae a:reg, b, t
+    cmp a, b
+    jae t
+end
+
+; ---- Calls, prologues and stack ----
+
+@says "indirect call through register r"
+@from "Intel SDM vol 2A, CALL: [REX.B] FF /2 (mod=11)"
+rule callr r:reg => emit 1, 0x40|(r>>3), 0xFF, 0xD0|(r&7)
+
+@says "Lira function prologue (no-op on x86-64; return address is already on stack)"
+rule begin => fill 0
+@says "Lira function epilogue"
+rule return => ret
+@says "capture current stack pointer (used by linux.fi startup)"
+rule getsp d:reg => mov d, rsp
+
+; ---- Device calls and C-ABI boundary ----
+
+@says "call device slot n via C ABI at [ctx + n*8], maintaining 16-byte rsp alignment"
+rule dev n
+    mov t0, rsp
+    and rsp, -16
+    push t0
+    push t0
+    call [ctx + n*8]
+    mov rsp, [rsp + 0]
+    mov r0, rax
+end
+
+@says "C-callable entry thunk: save SysV callee-saved regs, set ctx = arg0 (rdi)"
+rule c.enter
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov ctx, rdi
+end
+
+@says "C-callable exit thunk: return r0 in rax and restore callee-saved regs"
+rule c.leave
+    mov rax, r0
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+end
+
+@says "return r0 to a C caller from a leaf device shim"
+rule c.ret0
+    mov rax, r0
+    ret
+end
+
+; ---- Linux x86-64 system call shims (C-ABI args in rdi, rsi, rdx, rcx) ----
+
+@says "invoke Linux x86-64 syscall number n and return result in rax"
+rule l.sys n
+    mov rax, n
+    syscall
+    ret
+end
+
+rule sys.read  => l.sys 0                   ; read(fd, buf, n)
+rule sys.write => l.sys 1                   ; write(fd, buf, n)
+rule sys.close => l.sys 3                   ; close(fd)
+rule sys.exit  => l.sys 60                  ; exit(code)
+
+@says "open(path, flags) -> openat(AT_FDCWD=-100, path, flags, mode=0644)"
+rule sys.open
+    mov r2, r1
+    mov r1, r0
+    mov r0, -100
+    mov r10, 420                            ; 0644 (rw-r--r--); 4th syscall arg is r10
+    l.sys 257                               ; __NR_openat
+end
+
+@says "mem(bytes) -> mmap(0, bytes, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)"
+rule sys.mmap
+    mov r1, r0                              ; rsi = length
+    mov r0, 0                               ; rdi = addr (NULL)
+    mov r2, 3                               ; rdx = PROT_READ | PROT_WRITE
+    mov r10, 0x22                           ; r10 = MAP_PRIVATE | MAP_ANONYMOUS
+    mov r4, -1                              ; r8  = fd (-1)
+    mov r5, 0                               ; r9  = offset (0)
+    l.sys 9                                 ; __NR_mmap
+end

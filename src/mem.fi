@@ -1,0 +1,247 @@
+; mem.fi – Memory primitives, arenas and growable byte buffers (PLAN M1 step 1).
+;
+; Layer: portable Lira (names only r0..r6, s0..s4, ctx).
+; Depends on: `dev.fi` (DEV_MEM, DEV_EXIT), `state.fi` (ARENA_*, BUF_*).
+;
+; Calling convention:
+;   All functions in this file preserve s0..s4 and clobber only r0..r6.
+;   Memory is obtained exclusively from `DEV_MEM` (zeroed, 4096-aligned, never freed).
+;
+; Functions:
+;   mem_zero(dst=r0, n=r1)
+;   mem_copy(dst=r0, src=r1, n=r2)
+;   mem_eq(a=r0, b=r1, n=r2) -> r0 (1 if equal, 0 otherwise)
+;   cstr_len(s=r0) -> r0 (byte length before NUL)
+;   arena_alloc(arena=r0, n=r1) -> r0 (16-byte aligned zeroed pointer)
+;   arena_wipe(arena=r0)
+;   buf_put(buf=r0, src=r1, n=r2)
+;   buf_put1(buf=r0, byte=r1)
+
+; ---- Low-level byte operations ----
+
+; mem_zero(dst=r0, n=r1) – fill [dst, dst+n) with 0. Preserves s0..s4.
+mem_zero:
+    begin
+    jeq r1, 0, .done
+    set r2, 0
+.loop:
+    st1 [r0 + 0], r2
+    add r0, 1
+    sub r1, 1
+    jne r1, 0, .loop
+.done:
+    return
+
+; mem_copy(dst=r0, src=r1, n=r2) – copy n bytes from src to dst (non-overlapping). Preserves s0..s4.
+mem_copy:
+    begin
+    jeq r2, 0, .done
+.loop:
+    ld1 r3, [r1 + 0]
+    st1 [r0 + 0], r3
+    add r0, 1
+    add r1, 1
+    sub r2, 1
+    jne r2, 0, .loop
+.done:
+    return
+
+; mem_eq(a=r0, b=r1, n=r2) -> r0 (1 if equal, 0 if different). Preserves s0..s4.
+mem_eq:
+    begin
+    jeq r2, 0, .yes
+.loop:
+    ld1 r3, [r0 + 0]
+    ld1 r4, [r1 + 0]
+    jne r3, r4, .no
+    add r0, 1
+    add r1, 1
+    sub r2, 1
+    jne r2, 0, .loop
+.yes:
+    set r0, 1
+    return
+.no:
+    set r0, 0
+    return
+
+; cstr_len(s=r0) -> r0 (length of NUL-terminated string). Preserves s0..s4.
+cstr_len:
+    begin
+    mov r1, r0
+.loop:
+    ld1 r2, [r1 + 0]
+    jeq r2, 0, .done
+    add r1, 1
+    jmp .loop
+.done:
+    sub r1, r0
+    mov r0, r1
+    return
+
+; ---- Arena allocator ----
+
+; arena_alloc(arena=r0, n=r1) -> r0 (16-byte aligned zeroed pointer). Preserves s0..s4.
+arena_alloc:
+    begin
+    push s0
+    push s1
+    mov s0, r0                              ; s0 = arena*
+    mov s1, r1                              ; s1 = requested size
+    add s1, 15
+    and s1, -16                             ; round up to 16-byte alignment
+    jne s1, 0, .nonzero
+    set s1, 16                              ; never return a zero-sized overlap
+.nonzero:
+    ld r2, [s0 + ARENA_LEFT]
+    jae r2, s1, .fast
+
+    ; Slow path: request a new chunk from DEV_MEM (at least 1 MiB)
+    set r0, 1048576                         ; 1 MiB default chunk
+    jae r0, s1, .sized
+    mov r0, s1
+.sized:
+    add r0, 16                              ; room for chain pointer header
+    add r0, 4095
+    and r0, -4096                           ; page-align chunk size
+    push r0                                 ; save total chunk size
+    dev DEV_MEM
+    jlt r0, 0, .oom
+    pop r1                                  ; r1 = total chunk size
+    ld r2, [s0 + ARENA_BASE]
+    st [r0 + 0], r2                         ; chain previous chunk
+    st [s0 + ARENA_BASE], r0
+    add r0, 16                              ; usable start = base + 16
+    sub r1, 16                              ; usable cap = total - 16
+    st [s0 + ARENA_P], r0
+    st [s0 + ARENA_CAP], r1
+    st [s0 + ARENA_LEFT], r1
+
+.fast:
+    ld r0, [s0 + ARENA_P]                   ; result = p
+    mov r3, r0
+    add r3, s1
+    st [s0 + ARENA_P], r3                   ; p += n
+    ld r2, [s0 + ARENA_LEFT]
+    sub r2, s1
+    st [s0 + ARENA_LEFT], r2                ; left -= n
+    pop s1
+    pop s0
+    return
+.oom:
+    set r0, 2
+    dev DEV_EXIT
+
+; arena_wipe(arena=r0) – reset arena to start of newest chunk and zero used bytes. Preserves s0..s4.
+arena_wipe:
+    begin
+    push s0
+    mov s0, r0
+    ld r1, [s0 + ARENA_BASE]
+    jeq r1, 0, .done
+    add r1, 16                              ; start = base + 16
+    ld r2, [s0 + ARENA_P]                   ; old p
+    sub r2, r1                              ; used = old_p - start
+    st [s0 + ARENA_P], r1
+    ld r3, [s0 + ARENA_CAP]
+    st [s0 + ARENA_LEFT], r3
+    mov r0, r1
+    mov r1, r2
+    call mem_zero
+.done:
+    pop s0
+    return
+
+; ---- Growable byte buffer ----
+
+; buf_grow(buf=r0, need=r1) – ensure cap >= len + need. Preserves s0..s4.
+buf_grow:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r0                              ; s0 = buf*
+    ld r2, [s0 + BUF_LEN]
+    add r2, r1                              ; min required cap = len + need
+    ld r3, [s0 + BUF_CAP]
+    jae r3, r2, .done
+
+    ; newcap = page_align(min_required * 2 + 4096)
+    shl r2, 1
+    add r2, 4096
+    add r2, 4095
+    and r2, -4096
+    mov s1, r2                              ; s1 = newcap
+    mov r0, s1
+    dev DEV_MEM
+    jlt r0, 0, .oom
+    mov s2, r0                              ; s2 = new data pointer
+
+    ld r1, [s0 + BUF_DATA]                  ; old data
+    ld r2, [s0 + BUF_LEN]                   ; old len
+    jeq r2, 0, .copied
+    mov r0, s2
+    call mem_copy
+.copied:
+    st [s0 + BUF_DATA], s2
+    st [s0 + BUF_CAP], s1
+.done:
+    pop s2
+    pop s1
+    pop s0
+    return
+.oom:
+    set r0, 2
+    dev DEV_EXIT
+
+; buf_put(buf=r0, src=r1, n=r2) – append n bytes from src to buf. Preserves s0..s4.
+buf_put:
+    begin
+    jeq r2, 0, .done
+    push s0
+    push s1
+    push s2
+    mov s0, r0                              ; s0 = buf*
+    mov s1, r1                              ; s1 = src
+    mov s2, r2                              ; s2 = n
+    mov r1, s2
+    call buf_grow
+    ld r0, [s0 + BUF_DATA]
+    ld r3, [s0 + BUF_LEN]
+    add r0, r3                              ; dst = data + len
+    mov r1, s1
+    mov r2, s2
+    call mem_copy
+    ld r3, [s0 + BUF_LEN]
+    add r3, s2
+    st [s0 + BUF_LEN], r3
+    pop s2
+    pop s1
+    pop s0
+.done:
+    return
+
+; buf_put1(buf=r0, byte=r1) – append a single byte to buf. Preserves s0..s4.
+buf_put1:
+    begin
+    ld r2, [r0 + BUF_LEN]
+    ld r3, [r0 + BUF_CAP]
+    jb r2, r3, .fast
+    push s0
+    push s1
+    mov s0, r0
+    mov s1, r1
+    set r1, 1
+    call buf_grow
+    mov r0, s0
+    mov r1, s1
+    pop s1
+    pop s0
+    ld r2, [r0 + BUF_LEN]
+.fast:
+    ld r3, [r0 + BUF_DATA]
+    add r3, r2
+    st1 [r3 + 0], r1
+    add r2, 1
+    st [r0 + BUF_LEN], r2
+    return

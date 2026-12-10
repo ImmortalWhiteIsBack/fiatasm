@@ -1,0 +1,72 @@
+; linux.fi – Linux standalone startup and device-table shims.
+;
+; Layer: portable Lira (depends on `dev.fi` and target `sys.*` / `getsp` / `c.ret0`
+; rules from `lira-x64.fi` or `lira-a64.fi`).
+;
+; Startup contract:
+;   - Entered at `start` with Linux initial stack: [sp] = argc, [sp+8..] = argv[].
+;   - Places the device table (`ctx`) on the first 4096-byte page after `image_end`,
+;     leaving the tail of the last file-backed page untouched.
+;   - Stores initial `sp` at `[ctx + CTX_SP]` (offset 256, past the 16-slot device
+;     table in `include/fiat.h` and small caller scratch at 128..255).
+;   - Populates slots 0..6 (`read`, `write`, `open`, `close`, `exit`, `arg`, `mem`),
+;     calls `main`, and exits with code 0.
+;
+; Note: programs that use `linux.fi` must ensure `bss_end` reserves enough space
+; past `image_end` for `ctx` and any scratch area they place after it.
+
+include "dev.fi"
+
+let CTX_SP = 256                            ; past 16-slot fiat_dev (0..127) and small scratch
+
+start:
+    getsp r5                                ; save Linux initial sp (points to argc)
+    lea ctx, image_end + 0
+    add ctx, 4096                           ; advance past the tail of the file page
+    and ctx, -4096                          ; page-align ctx
+    st [ctx + CTX_SP], r5
+
+    ; Populate C-ABI device table slots at [ctx + 8*DEV_*]
+    lea r0, dev.read
+    st [ctx + 8*DEV_READ], r0
+    lea r0, dev.write
+    st [ctx + 8*DEV_WRITE], r0
+    lea r0, dev.open
+    st [ctx + 8*DEV_OPEN], r0
+    lea r0, dev.close
+    st [ctx + 8*DEV_CLOSE], r0
+    lea r0, dev.exit
+    st [ctx + 8*DEV_EXIT], r0
+    lea r0, dev.arg
+    st [ctx + 8*DEV_ARG], r0
+    lea r0, dev.mem
+    st [ctx + 8*DEV_MEM], r0
+
+    call main
+    set r0, 0
+    dev DEV_EXIT
+
+; Device shims (invoked with C-ABI arguments r0..r3, return in r0)
+dev.read:                                   ; (fd, buf, n) -> bytes read
+    sys.read
+dev.write:                                  ; (fd, buf, n) -> bytes written
+    sys.write
+dev.open:                                   ; (path, flags) -> fd
+    sys.open
+dev.close:                                  ; (fd) -> 0 or -errno
+    sys.close
+dev.exit:                                   ; (code) -> noreturn
+    sys.exit
+dev.arg:                                    ; (i) -> char* or 0 if i >= argc
+    ld r5, [ctx + CTX_SP]
+    ld r1, [r5 + 0]                         ; argc
+    jae r0, r1, .none
+    shl r0, 3
+    add r0, r5
+    ld r0, [r0 + 8]                         ; argv[i]
+    c.ret0
+.none:
+    set r0, 0
+    c.ret0
+dev.mem:                                    ; (bytes) -> zeroed 4096-aligned ptr or < 0
+    sys.mmap

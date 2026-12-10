@@ -1,0 +1,18 @@
+; dev.fi – Device table slot indices (SPEC §8, include/fiat.h).
+;
+; Fiat never makes a system call directly. All I/O, arguments, memory
+; allocation and tracing go through a table of C-ABI function pointers at `ctx`.
+; Standalone binaries populate this table in `linux.fi`; embedded hosts supply
+; their own `fiat_dev` struct.
+;
+; ABI: slot order is append-only. Negative return values indicate errors.
+
+let DEV_READ  = 0   ; (handle, buf, n) -> bytes read, 0 at EOF, < 0 on error
+let DEV_WRITE = 1   ; (handle, buf, n) -> bytes written, < 0 on error
+let DEV_OPEN  = 2   ; (path, flags) -> handle (Linux flags: 0 read, 0x241 O_WRONLY|O_CREAT|O_TRUNC)
+let DEV_CLOSE = 3   ; (handle) -> 0 or < 0
+let DEV_EXIT  = 4   ; (code) -> does not return (embedded hosts may longjmp)
+let DEV_ARG   = 5   ; (i) -> NUL-terminated char*, or 0 when i >= argc (0 is program name)
+let DEV_MEM   = 6   ; (bytes) -> zeroed, 4096-aligned pointer, or < 0 on error (SPEC §8, M1)
+let DEV_DIR   = 7   ; (path, buf, n) -> sorted NUL-separated names (SPEC §8, M6)
+let DEV_TRACE = 8   ; (record, n) -> 0; null slot means tracing is off (SPEC §8/§11, M1)

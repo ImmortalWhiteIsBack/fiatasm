@@ -1,0 +1,208 @@
+; lira-a64.fi – Portable Lira lowered to AArch64 (`a64.fi`).
+;
+; Layer: Lira -> native AArch64 (SPEC §7).
+;
+; Register mapping (chosen so r0..r3 match AAPCS64 C-ABI arguments):
+;   r0..r3 = x0..x3               (arguments, r0 result; volatile)
+;   r4..r6 = x4..x6               (volatile)
+;   s0..s4 = x19..x23             (preserved by device calls)
+;   ctx    = x28                  (device table pointer; callee-saved in AAPCS64)
+;   t0, t1 = x16, x17             (IP0/IP1 lowering scratch; portable Lira never names them)
+;   lr     = x30                  (link register; saved/restored by `begin`/`return`)
+;
+; Notes:
+;   - Every called Lira function MUST start with `begin` (which pushes `lr`) and
+;     exit with `return` (which pops `lr` and executes `ret`).
+;   - `a64.fi`'s `push`/`pop` always adjust `sp` by 16 bytes, keeping `sp` 16-byte
+;     aligned at every call boundary.
+
+include "a64.fi"
+
+let r0  : reg = x0
+let r1  : reg = x1
+let r2  : reg = x2
+let r3  : reg = x3
+let r4  : reg = x4
+let r5  : reg = x5
+let r6  : reg = x6
+let s0  : reg = x19
+let s1  : reg = x20
+let s2  : reg = x21
+let s3  : reg = x22
+let s4  : reg = x23
+let ctx : reg = x28
+let t0  : reg = x16
+let t1  : reg = x17
+let lr  : reg = x30
+let ELF_MACHINE = 183                       ; EM_AARCH64
+
+; ---- Data movement ----
+
+rule set d:reg, v => mov d, v
+rule lea d:reg, t => adr d, t
+rule ld  d:reg, [b:reg + o] => ldr d, [b + o]
+rule ld4 d:reg, [b:reg + o] => ldr4 d, [b + o]
+rule ld1 d:reg, [b:reg + o] => ldrb d, [b + o]
+rule st  [b:reg + o], s:reg => str s, [b + o]
+rule st4 [b:reg + o], s:reg => str4 s, [b + o]
+rule st1 [b:reg + o], s:reg => strb s, [b + o]
+
+; ---- Arithmetic, logic and shifts ----
+; Immediate forms come before register-register forms so register forms outrank them.
+
+rule add d:reg, v => add d, d, v
+rule sub d:reg, v => sub d, d, v
+rule or d:reg, v
+    mov t1, v
+    orr d, d, t1
+end
+rule and d:reg, v
+    mov t1, v
+    and d, d, t1
+end
+rule xor d:reg, v
+    mov t1, v
+    eor d, d, t1
+end
+rule mul d:reg, v
+    mov t1, v
+    mul d, d, t1
+end
+rule add d:reg, s:reg => add d, d, s
+rule sub d:reg, s:reg => sub d, d, s
+rule or  d:reg, s:reg => orr d, d, s
+rule and d:reg, s:reg => and d, d, s
+rule xor d:reg, s:reg => eor d, d, s
+rule mul d:reg, s:reg => mul d, d, s
+rule div d:reg, s:reg => udiv d, d, s
+
+@says "unsigned remainder: q = d / s; d = d - q * s"
+rule rem d:reg, s:reg
+    udiv t1, d, s
+    msub d, t1, s, d
+end
+
+rule shl d:reg, n => lsl d, d, n
+rule shr d:reg, n => lsr d, d, n
+rule sar d:reg, n => asr d, d, n
+
+; ---- Branches and calls ----
+
+rule jmp   t => b t
+rule call  t => bl t
+rule callr r:reg => blr r
+
+rule jeq a:reg, b, t
+    cmp a, b
+    b.eq t
+end
+rule jne a:reg, b, t
+    cmp a, b
+    b.ne t
+end
+rule jlt a:reg, b, t
+    cmp a, b
+    b.lt t
+end
+rule jge a:reg, b, t
+    cmp a, b
+    b.ge t
+end
+rule jle a:reg, b, t
+    cmp a, b
+    b.le t
+end
+rule jgt a:reg, b, t
+    cmp a, b
+    b.gt t
+end
+rule jb  a:reg, b, t
+    cmp a, b
+    b.lo t
+end
+rule jae a:reg, b, t
+    cmp a, b
+    b.hs t
+end
+
+; ---- Prologues, stack and C-ABI boundary ----
+
+@says "Lira function prologue: save link register on 16-byte aligned stack"
+rule begin => push lr
+
+@says "Lira function epilogue: restore link register and return"
+rule return
+    pop lr
+    ret
+end
+
+@says "capture current stack pointer: ADD Xd, SP, #0"
+@from "Arm ARM A-profile, C6.2 MOV (to/from SP)"
+rule getsp d:reg => emit 4, 0x910003E0|d
+
+@says "call device slot n via AAPCS64 at [ctx + n*8]"
+rule dev n
+    ldr t0, [ctx + n*8]
+    blr t0
+end
+
+@says "C-callable entry thunk: save AAPCS64 callee-saved regs, set ctx = arg0 (x0)"
+rule c.enter
+    push lr
+    push x19
+    push x20
+    push x21
+    push x22
+    push x23
+    push x28
+    mov ctx, x0
+end
+
+@says "C-callable exit thunk: restore callee-saved regs and return r0 (x0)"
+rule c.leave
+    pop x28
+    pop x23
+    pop x22
+    pop x21
+    pop x20
+    pop x19
+    pop lr
+    ret
+end
+
+@says "return r0 (x0) to a C caller from a leaf device shim"
+rule c.ret0 => ret
+
+; ---- Linux AArch64 system call shims (AAPCS64 args in x0..x5, syscall # in x8) ----
+
+@says "invoke Linux AArch64 syscall number n and return result in x0"
+rule l.sys n
+    mov x8, n
+    svc 0
+    ret
+end
+
+rule sys.read  => l.sys 63                  ; read(fd, buf, n)
+rule sys.write => l.sys 64                  ; write(fd, buf, n)
+rule sys.close => l.sys 57                  ; close(fd)
+rule sys.exit  => l.sys 93                  ; exit(code)
+
+@says "open(path, flags) -> openat(AT_FDCWD=-100, path, flags, mode=0644)"
+rule sys.open
+    mov r2, r1
+    mov r1, r0
+    mov r0, -100
+    mov r3, 420                             ; 0644 (rw-r--r--)
+    l.sys 56                                ; __NR_openat
+end
+
+@says "mem(bytes) -> mmap(0, bytes, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)"
+rule sys.mmap
+    mov r1, r0                              ; x1 = length
+    mov r0, 0                               ; x0 = addr (NULL)
+    mov r2, 3                               ; x2 = PROT_READ | PROT_WRITE
+    mov r3, 0x22                            ; x3 = MAP_PRIVATE | MAP_ANONYMOUS
+    mov r4, -1                              ; x4 = fd (-1)
+    mov r5, 0                               ; x5 = offset (0)
+    l.sys 222                               ; __NR_mmap
+end

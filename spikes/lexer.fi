@@ -1,0 +1,175 @@
+; lexer.fi – portable Lira: tokenises a Fiat file, reports FNV-1a hash + token count.
+; s0 cursor  s1 end  s2 hash  s3 count  s4 class table
+let K_WS = 1
+let K_DIGIT = 2
+let K_ID = 3
+let K_STR = 4
+let K_CHR = 5
+let K_REM = 6
+let BUF = 4096
+rule class d
+    ld1 d, [s0 + 0]
+    add d, s4
+    ld1 d, [d + 0]
+end
+main:
+    begin
+    call lex
+    ; hex(hash) + ' ' + hex(count)
+    mov r4, ctx
+    add r4, 128
+    mov r5, s2
+    call hex16
+    set r0, ' '
+    st1 [r4 + 0], r0
+    add r4, 1
+    mov r5, s3
+    call hex16
+    set r0, 10
+    st1 [r4 + 0], r0
+    set r0, 1
+    mov r1, ctx
+    add r1, 128
+    set r2, 34
+    dev DEV_WRITE
+    return
+hex16:                      ; r5 -> 16 digits at r4
+    begin
+    set r3, 16
+.l:
+    mov r0, r5
+    shr r0, 60
+    shl r5, 4
+    add r0, '0'
+    jle r0, '9', .d
+    add r0, 39
+.d:
+    st1 [r4 + 0], r0
+    add r4, 1
+    sub r3, 1
+    jne r3, 0, .l
+    return
+lex:
+    begin
+    lea s4, classes
+    set r0, 1
+    dev DEV_ARG
+    set r1, 0
+    dev DEV_OPEN
+    mov s0, r0
+    mov s1, ctx
+    add s1, BUF
+.read:
+    mov r0, s0
+    mov r1, s1
+    set r2, 65536
+    dev DEV_READ
+    jle r0, 0, .eof
+    add s1, r0
+    jmp .read
+.eof:
+    mov s0, ctx
+    add s0, BUF
+    set s2, 0xcbf29ce484222325
+    set s3, 0
+.next:
+    jae s0, s1, .done
+    class r1
+    jeq r1, K_WS, .skip
+    jeq r1, K_REM, .rem
+    add s3, 1
+    mov r3, s0              ; token start
+    add s0, 1
+    jeq r1, K_ID, .id
+    jeq r1, K_DIGIT, .num
+    jeq r1, K_STR, .str
+    jeq r1, K_CHR, .chr
+    ; operators: => << >> == != <= >=
+    jae s0, s1, .tok
+    ld1 r1, [r3 + 0]
+    ld1 r2, [s0 + 0]
+    jeq r2, '=', .op_eq
+    jeq r2, '>', .op_gt
+    jne r2, '<', .tok
+    jne r1, '<', .tok
+    jmp .two
+.op_gt:
+    jeq r1, '>', .two
+    jeq r1, '=', .two
+    jmp .tok
+.op_eq:
+    jeq r1, '=', .two
+    jeq r1, '!', .two
+    jeq r1, '<', .two
+    jne r1, '>', .tok
+.two:
+    add s0, 1
+.tok:                       ; hash [r3, s0) then newline
+    set r2, 0x100000001b3
+.h:
+    ld1 r0, [r3 + 0]
+    xor s2, r0
+    mul s2, r2
+    add r3, 1
+    jb r3, s0, .h
+    xor s2, 10
+    mul s2, r2
+    jmp .next
+.skip:
+    add s0, 1
+    jmp .next
+.rem:
+    jae s0, s1, .done
+    ld1 r0, [s0 + 0]
+    jeq r0, 10, .next
+    add s0, 1
+    jmp .rem
+.id:
+    jae s0, s1, .tok
+    class r1
+    jeq r1, K_ID, .id1
+    jne r1, K_DIGIT, .tok
+.id1:
+    add s0, 1
+    jmp .id
+.num:
+    ld1 r0, [r3 + 0]
+    jne r0, '0', .dec
+    jae s0, s1, .tok
+    ld1 r0, [s0 + 0]
+    or r0, 32
+    jeq r0, 'x', .id         ; hex digits are a subset of id characters
+    jeq r0, 'b', .id
+.dec:
+    jae s0, s1, .tok
+    ld1 r0, [s0 + 0]
+    jeq r0, '_', .dec1
+    class r1
+    jne r1, K_DIGIT, .tok
+.dec1:
+    add s0, 1
+    jmp .dec
+.str:
+    ld1 r0, [s0 + 0]
+    add s0, 1
+    jne r0, 34, .str
+    jmp .tok
+.chr:
+    add s0, 2
+    jmp .tok
+.done:
+    return
+classes:
+fill 9
+emit 1, K_WS, K_WS, 0, 0, K_WS
+fill 18
+emit 1, K_WS, 0, K_STR, 0, 0, 0, 0, K_CHR, 0, 0, 0, 0, 0, 0, K_ID, 0   ; space ! " ... . /
+fill 10, K_DIGIT
+emit 1, 0, K_REM, 0, 0, 0, 0, 0                                        ; : ; < = > ? @
+fill 26, K_ID
+emit 1, 0, 0, 0, 0, K_ID, 0                                            ; [ \ ] ^ _ `
+fill 26, K_ID
+fill 5
+fill 128
+classes_end:
+assert classes_end - classes == 256

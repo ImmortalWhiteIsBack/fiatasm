@@ -1,0 +1,4 @@
+; std.fi – General-purpose helper rules usable at any layer.
+
+@says "pad with zero bytes until the cursor is a multiple of power-of-two n"
+rule align n => fill (0-$) & (n-1)
