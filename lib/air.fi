@@ -1,0 +1,591 @@
+; air.fi – Apple Metal IR 2.5 compute kernels for macOS 13+.
+; Layer: native AIR bytecode, emitted directly as wrapped LLVM bitcode.
+; ABI: one kernel per file; sequential device-buffer bindings, then scalar
+; thread_position_in_grid.x (air.tid). Values are SSA IDs. Buffers contain
+; i32 or f32 elements, aligned to four bytes. There are no machine registers.
+; Ghost memory holds bitstream state, the argument table and SSA value types.
+
+include "types.fi"
+
+; LLVM Bitcode File Format, Bitcode Wrapper Format.
+struct AirBitcodeWrapper
+    field AirBitcodeWrapper.magic :: t.u32
+    field AirBitcodeWrapper.version :: t.u32
+    field AirBitcodeWrapper.offset :: t.u32
+    field AirBitcodeWrapper.size :: t.u32
+    field AirBitcodeWrapper.cpu :: t.u32
+struct.end
+
+; ---- LLVM bitstream ----
+
+@from "LLVM Bitcode File Format, Bitcode Wrapper Format"
+rule air.bc.wrapper size
+    init AirBitcodeWrapper
+        init.set AirBitcodeWrapper.magic, 0x0b17c0de
+        init.set AirBitcodeWrapper.version, 0
+        init.set AirBitcodeWrapper.offset, ty_size[AirBitcodeWrapper]
+        init.set AirBitcodeWrapper.size, size
+        init.set AirBitcodeWrapper.cpu, 0xffffffff
+    init.end
+end
+
+@says "pack fields least significant bit first into a partial byte"
+@from "LLVM Bitcode File Format, Bitstream Format / Fixed Width Integers"
+rule air.bc.bits w, v
+    let .width = air_bc[0] + w
+    let .word = air_bc[1] | (v << air_bc[0])
+    if .width >= 8
+        emit 1, .word & 255
+        ghost air_bc[0] = .width - 8
+        ghost air_bc[1] = .word >> 8
+    else
+        ghost air_bc[0] = .width
+        ghost air_bc[1] = .word
+    end
+end
+
+@says "shift unsigned so a bad operand cannot recurse on the sign bit"
+@from "LLVM Bitcode File Format, Bitstream Format / Variable Width Integers"
+rule air.bc.vbr w, v
+    let .value = v
+    let .high = (.value >> (w - 1)) & ((1 << (65 - w)) - 1)
+    let .flag = 1 << (w - 1)
+    if .high
+        air.bc.bits w, (.value & (.flag - 1)) | .flag
+        air.bc.vbr w, .high
+    else
+        air.bc.bits w, .value
+    end
+end
+
+@says "extend a VBR with zero groups to align the following string bytes"
+@from "LLVM Bitcode File Format, Bitstream Format / Variable Width Integers"
+rule air.bc.groups w, v, n
+    if n > 1
+        let .flag = 1 << (w - 1)
+        air.bc.bits w, (v & (.flag - 1)) | .flag
+        air.bc.groups w, v >> (w - 1), n - 1
+    else
+        air.bc.vbr w, v
+    end
+end
+
+@says "align relative to bitcode magic; dollar precedes any partial-byte flush"
+@from "LLVM Bitcode File Format, Bitstream Format / Word Alignment"
+rule air.bc.align
+    let .partial = air_bc[0] != 0
+    if .partial
+        emit 1, air_bc[1]
+    end
+    fill (air_bc[3] - $ - .partial) & 3
+    ghost air_bc[0] = 0
+    ghost air_bc[1] = 0
+end
+
+@says "block length counts words from after the length to after END_BLOCK padding"
+@from "LLVM Bitcode File Format, Bitstream Format / Blocks"
+rule
+    air.bc.block id
+    body...
+    air.bc.end
+=>
+    let .parent = air_bc[2]
+    air.bc.bits .parent, 1
+    air.bc.vbr 8, id
+    air.bc.vbr 4, 8
+    air.bc.align
+    emit 4, (.end - .start) / 4
+.start:
+    ghost air_bc[2] = 8
+    body...
+    air.bc.bits 8, 0
+    air.bc.align
+.end:
+    ghost air_bc[2] = .parent
+end
+
+@from "LLVM Bitcode File Format, Bitstream Format / UNABBREV_RECORD Encoding"
+rule air.bc.head code, count
+    air.bc.bits 8, 3
+    air.bc.vbr 6, code
+    air.bc.vbr 6, count
+end
+
+@from "LLVM Bitcode File Format, Bitstream Format / UNABBREV_RECORD Encoding"
+rule air.bc.oper a, b, c, d
+    air.bc.oper a, b
+    air.bc.oper c, d
+end
+
+@from "LLVM Bitcode File Format, Bitstream Format / UNABBREV_RECORD Encoding"
+rule air.bc.oper a, b, c
+    air.bc.oper a, b
+    air.bc.vbr 6, c
+end
+
+@from "LLVM Bitcode File Format, Bitstream Format / UNABBREV_RECORD Encoding"
+rule air.bc.oper a, b
+    air.bc.vbr 6, a
+    air.bc.vbr 6, b
+end
+
+@from "LLVM Bitcode File Format, Bitstream Format / UNABBREV_RECORD Encoding"
+rule air.bc.rec code => air.bc.head code, 0
+
+@from "LLVM Bitcode File Format, Bitstream Format / UNABBREV_RECORD Encoding"
+rule air.bc.rec code, a
+    air.bc.head code, 1
+    air.bc.vbr 6, a
+end
+
+@from "LLVM Bitcode File Format, Bitstream Format / UNABBREV_RECORD Encoding"
+rule air.bc.rec code, a, b
+    air.bc.head code, 2
+    air.bc.oper a, b
+end
+
+@from "LLVM Bitcode File Format, Bitstream Format / UNABBREV_RECORD Encoding"
+rule air.bc.rec code, a, b, c
+    air.bc.head code, 3
+    air.bc.oper a, b, c
+end
+
+@from "LLVM Bitcode File Format, Bitstream Format / UNABBREV_RECORD Encoding"
+rule air.bc.rec code, a, b, c, d
+    air.bc.head code, 4
+    air.bc.oper a, b, c, d
+end
+
+@says "define a literal record code and an array of fixed eight-bit bytes"
+@from "LLVM Bitcode File Format, Bitstream Format / DEFINE_ABBREV Encoding"
+rule air.bc.text.abbrev code
+    air.bc.bits 8, 2
+    air.bc.bits 5, 3
+    air.bc.bits 1, 1
+    air.bc.vbr 8, code
+    air.bc.bits 4, 6
+    air.bc.bits 4, 2
+    ; Make the definition 40 bits, preserving even bit offsets for arrays.
+    air.bc.groups 5, 8, 2
+end
+
+@says "choose the array count width so literal string bytes start on a byte boundary"
+@from "LLVM Bitcode File Format, Bitstream Format / Abbreviated Record Encoding"
+rule air.bc.text id, s
+    let .len = len(s)
+    let .groups = (((air_bc[0] / 2) + 3) & 3) + 1
+    air.bc.bits 8, id
+    if .len >= (1 << (5 * .groups))
+        air.bc.groups 6, .len, .groups + 4
+    else
+        air.bc.groups 6, .len, .groups
+    end
+    assert air_bc[0] == 0, "AIR string array must be byte-aligned"
+    emit 1, s
+end
+
+@says "emit string table blob with word-aligned payload and trailing padding"
+@from "LLVM Bitcode File Format, LLVM IR Encoding / STRTAB_BLOCK Contents"
+rule air.bc.strtab s
+    air.bc.block 23
+        air.bc.bits 8, 2
+        air.bc.bits 5, 2
+        air.bc.bits 1, 1
+        air.bc.vbr 8, 1
+        air.bc.bits 4, 10
+        air.bc.bits 8, 4
+        air.bc.vbr 6, len(s)
+        air.bc.align
+        emit 1, s
+        air.bc.align
+    air.bc.end
+end
+
+; ---- Module types and metadata values ----
+
+let air.i32 = 1
+let air.f32 = 3
+let air.read = 0
+let air.write = 1
+let air.read_write = 2
+
+; Module values 1..32 are i32 0..31; value 33 is i32 128.
+let air_module_values = 34
+
+@from "LLVM Bitcode File Format, LLVM IR Encoding / TYPE_BLOCK Contents"
+rule air.types
+    air.bc.block 17
+        air.bc.rec 1, 8           ; entry count
+        air.bc.rec 2              ; type 0: void
+        air.bc.rec 7, 32          ; type 1: i32
+        air.bc.rec 7, 64          ; type 2: i64
+        air.bc.rec 3              ; type 3: float
+        air.bc.rec 8, 1, 1       ; type 4: i32 addrspace(1)*
+        air.bc.rec 8, 3, 1       ; type 5: float addrspace(1)*
+        air.bc.head 21, air_state[0] + 3
+        air.bc.oper 0, 0         ; non-variadic, void return
+        air.type.params 0
+        air.bc.vbr 6, 1          ; grid index: i32
+        air.bc.rec 8, 6, 0       ; type 7: pointer to the function type 6
+    air.bc.end
+end
+
+@from "LLVM Bitcode File Format, LLVM IR Encoding / TYPE_CODE_FUNCTION Record"
+rule air.type.params i
+    if i < air_state[0]
+        air.bc.vbr 6, air_value_type[air_module_values + i]
+        air.type.params i + 1
+    end
+end
+
+@from "LLVM Bitcode File Format, LLVM IR Encoding / Signed VBRs"
+rule air.module.ints i
+    air.bc.rec 4, i << 1
+    if i < 31
+        air.module.ints i + 1
+    end
+end
+
+@says "metadata entries use one-based IDs inside ordinary nodes"
+@from "LLVM Bitcode File Format, LLVM IR Encoding / METADATA_BLOCK Contents"
+rule air.md.text id, s
+    air.bc.text 4, s
+    air.md.id id
+end
+
+@from "LLVM Bitcode File Format, LLVM IR Encoding / METADATA_BLOCK Contents"
+rule air.md.id id
+    ghost air_state[3] = air_state[3] + 1
+    let id = air_state[3]
+end
+
+@from "LLVM Bitcode File Format, LLVM IR Encoding / METADATA_BLOCK Contents"
+rule air.md.ints i
+    air.bc.rec 2, air.i32, i
+    ghost air_state[3] = air_state[3] + 1
+    if i < air_module_values - 1
+        air.md.ints i + 1
+    end
+end
+
+@says "named metadata operands use zero-based node IDs"
+@from "LLVM Bitcode File Format, LLVM IR Encoding / METADATA_BLOCK Contents"
+rule air.md.named name, id
+    air.bc.text 5, name
+    air.bc.rec 10, id - 1
+end
+
+@from "LLVM Bitcode File Format, LLVM IR Encoding / METADATA_BLOCK Contents"
+rule air.md.flag id, name, value
+    air.md.text .key, name
+    air.bc.rec 3, 8, .key, value
+    air.md.id id
+end
+
+; ABI metadata keys and argument descriptor order checked against
+; Apple metal -S -emit-llvm -mmacosx-version-min=13.0 -std=metal3.0.
+@says "describe ordered device buffer bindings followed by the scalar grid index"
+@from "Metal Shading Language Specification, §4.1 Device Address Space and §5.2.3.6 Kernel Function Input Attributes; Xcode metal 32023.921 AIR 2.5 output"
+rule air.metadata
+    air.bc.block 15
+        ghost air_state[3] = 0
+        air.bc.text.abbrev 1     ; METADATA_STRING_OLD
+        air.bc.text.abbrev 4     ; METADATA_NAME
+        air.md.ints 1            ; metadata IDs 1..33 mirror module value IDs
+        air.bc.rec 2, 7, 0
+        air.md.id .function
+        air.bc.rec 3
+        air.md.id .empty
+        air.md.text .buffer, "air.buffer"
+        air.md.text .binding, "air.location_index"
+        air.md.text .read, "air.read"
+        air.md.text .rw, "air.read_write"
+        air.md.text .space, "air.address_space"
+        air.md.text .size, "air.arg_type_size"
+        air.md.text .align, "air.arg_type_align_size"
+        air.md.text .type, "air.arg_type_name"
+        air.md.text .uint, "uint"
+        air.md.text .float, "float"
+        air.md.text .arg, "air.arg_name"
+        air.md.args 0, .buffer, .binding, .read, .rw, .space, .size, .align, .type, .uint, .float, .arg
+        air.md.text .grid, "air.thread_position_in_grid"
+        air.md.text .tid, "tid"
+        air.bc.head 3, 6
+        air.bc.oper air_state[0] + 1, .grid, .type
+        air.bc.oper .uint, .arg, .tid
+        air.md.id .grid_arg
+        air.bc.head 3, air_state[0] + 1
+        air.md.arg.ids 0
+        air.bc.vbr 6, .grid_arg
+        air.md.id .args
+        air.bc.rec 3, .function, .empty, .args
+        air.md.id .entry
+        air.md.named "air.kernel", .entry
+        air.bc.rec 3, 3, 6, 1
+        air.md.id .version
+        air.md.named "air.version", .version
+        air.md.text .metal, "Metal"
+        air.bc.rec 3, .metal, 4, 1, 1
+        air.md.id .language
+        air.md.named "air.language_version", .language
+        air.md.flag .dev, "air.max_device_buffers", 32
+        air.md.flag .constant, "air.max_constant_buffers", 32
+        air.md.flag .tg, "air.max_threadgroup_buffers", 32
+        air.md.flag .tex, "air.max_textures", 33
+        air.md.flag .rwtex, "air.max_read_write_textures", 9
+        air.md.flag .sampler, "air.max_samplers", 17
+        air.bc.text 5, "llvm.module.flags"
+        air.bc.head 10, 6
+        air.bc.oper .dev - 1, .constant - 1, .tg - 1
+        air.bc.oper .tex - 1, .rwtex - 1, .sampler - 1
+    air.bc.end
+end
+
+@from "Metal Shading Language Specification, §4.1 Device Address Space; Xcode metal 32023.921 AIR 2.5 output"
+rule air.md.args i, buffer, binding, rd, rw, space, size, align, type, uint, float, arg
+    if i < air_state[0]
+        let .value = air_module_values + i
+        air.md.text .name, air_arg_name[i]
+        let .access = rd + (rw - rd) * (air_arg_access[i] != air.read)
+        let .scalar = uint + (float - uint) * (air_value_type[.value] == 5)
+        air.bc.head 3, 16
+        air.bc.oper i + 1, buffer, binding, i + 1
+        air.bc.oper 2, .access, space, 2
+        air.bc.oper size, 5, align, 5
+        air.bc.oper type, .scalar, arg, .name
+        air.md.id .node
+        ghost air_arg_md[i] = .node
+        air.md.args i + 1, buffer, binding, rd, rw, space, size, align, type, uint, float, arg
+    end
+end
+
+@from "LLVM Bitcode File Format, LLVM IR Encoding / METADATA_BLOCK Contents"
+rule air.md.arg.ids i
+    if i < air_state[0]
+        air.bc.vbr 6, air_arg_md[i]
+        air.md.arg.ids i + 1
+    end
+end
+
+; ---- Compute modules and SSA values ----
+;
+; air_state: [0] buffer count, [1] next value ID, [2] phase (buffers,
+; constants or body, then closed), [3] latest metadata ID, [4] terminated.
+
+@says "one AIR module with typed buffers, a constants block and one compute entry"
+@from "LLVM Bitcode File Format, Bitcode Wrapper Format / LLVM IR Blocks; Xcode metal AIR 2.5 output"
+rule
+    air.kernel name
+    args...
+    air.constants
+    constants...
+    air.body
+    code...
+    air.finish
+=>
+    assert len(name) > 0, "AIR kernel needs a name"
+    ghost air_state[0] = 0
+    ghost air_state[2] = 0
+    args...
+    let air.tid = air_module_values + air_state[0]
+    ghost air_value_type[air.tid] = air.i32
+    ghost air_state[1] = air.tid + 1
+    ghost air_state[4] = 0
+    ghost air_bc[0] = 0
+    ghost air_bc[1] = 0
+    ghost air_bc[2] = 2
+    air.bc.wrapper .bitcode_end - .bitcode
+.bitcode:
+    ghost air_bc[3] = $
+    emit 1, "BC", 0xc0, 0xde
+    air.bc.block 8
+        air.bc.text.abbrev 2
+        air.bc.text.abbrev 3
+        air.bc.rec 1, 2           ; module version 2: relative value IDs and STRTAB
+        air.bc.text 4, "air64_v25-apple-macosx13.0.0"
+        air.bc.text 5, "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+        air.types
+        air.bc.head 8, 21        ; name offset and size, type, C calling convention,
+        air.bc.oper 0, len(name), 6, 0
+        air.bc.oper 0, 0, 0, 0   ; definition, external linkage, attributes, alignment
+        air.bc.oper 0, 0, 0, 0
+        air.bc.oper 0, 0, 0, 0
+        air.bc.oper 0, 0, 0, 0
+        air.bc.vbr 6, 0
+        air.bc.block 11
+            air.bc.rec 1, air.i32
+            air.module.ints 0
+            air.bc.rec 4, 256    ; i32 128, signed VBR
+        air.bc.end
+        air.metadata
+        air.bc.block 12
+            air.bc.rec 1, 1      ; declare one basic block
+            air.bc.block 11
+                ghost air_state[2] = 1
+                constants...
+            air.bc.end
+            ghost air_state[2] = 2
+            code...
+            assert air_state[4], "AIR kernel needs air.ret"
+        air.bc.end
+    air.bc.end
+    air.bc.strtab name
+.bitcode_end:
+    fill (-(ty_size[AirBitcodeWrapper] + .bitcode_end - .bitcode)) & 15
+    ghost air_state[2] = 3
+end
+
+@says "the declaration order sets both the parameter ID and the Metal buffer index"
+@from "Metal Shading Language Specification, §4.1 Device Address Space; Xcode metal 32023.921 AIR 2.5 output"
+rule air.buffer id, name, scalar, access
+    assert air_state[2] == 0, "AIR buffers belong before air.constants"
+    assert (scalar == air.i32) | (scalar == air.f32), "AIR buffer elements must be i32 or f32"
+    assert (access >= air.read) & (access <= air.read_write), "invalid AIR buffer access"
+    let .i = air_state[0]
+    assert .i < 31, "AIR supports up to 31 device buffers"
+    let id = air_module_values + .i
+    ghost air_value_type[id] = 4 + (scalar == air.f32)
+    ghost air_arg_name[.i] = name
+    ghost air_arg_access[.i] = access
+    ghost air_state[0] = .i + 1
+end
+
+@from "LLVM Bitcode File Format, LLVM IR Encoding / CONSTANTS_BLOCK Contents"
+rule air.const.i32 id, value
+    assert air_state[2] == 1, "AIR constants belong before air.body"
+    assert (value >= -0x80000000) & (value <= 0xffffffff), "AIR i32 constant out of range"
+    let .signed = ((value & 0xffffffff) ^ 0x80000000) - 0x80000000
+    let .sign = .signed < 0
+    air.bc.rec 1, air.i32
+    air.bc.rec 4, ((.signed * (1 - 2 * .sign)) << 1) | .sign
+    air.ssa id, air.i32
+end
+
+@says "accept the IEEE-754 bit pattern, including signed zero and infinities"
+@from "LLVM Bitcode File Format, LLVM IR Encoding / CONSTANTS_BLOCK Contents; LLVM Language Reference, Floating-Point Constants"
+rule air.const.f32 id, bits
+    assert air_state[2] == 1, "AIR constants belong before air.body"
+    assert (bits >= 0) & (bits <= 0xffffffff), "AIR f32 bit pattern out of range"
+    air.bc.rec 1, air.f32
+    air.bc.rec 6, bits
+    air.ssa id, air.f32
+end
+
+@from "LLVM Bitcode File Format, LLVM IR Encoding / MODULE_CODE_VERSION Record"
+rule air.ssa id, type
+    let id = air_state[1]
+    ghost air_value_type[id] = type
+    ghost air_state[1] = id + 1
+end
+
+@says "require a previously defined function value of the expected type"
+@from "LLVM Language Reference, Well-Formedness"
+rule air.require id, type
+    assert (id >= air_module_values) & (id < air_state[1]), "AIR operand must be a prior SSA value"
+    assert air_value_type[id] == type, "AIR operand has wrong type"
+end
+
+@from "LLVM Language Reference, Function Structure"
+rule air.in.body
+    assert air_state[2] == 2, "AIR instructions belong after air.body"
+    assert !air_state[4], "AIR instruction after air.ret"
+end
+
+; ---- Scalar compute instructions ----
+
+@says "relative operand IDs are measured from the next SSA result ID"
+@from "LLVM Bitcode File Format, FUNCTION_BLOCK Contents; LLVM Language Reference, Binary Operations"
+rule air.binary out, a, b, op, type
+    air.in.body
+    air.require a, type
+    air.require b, type
+    let .next = air_state[1]
+    air.bc.rec 2, .next - a, .next - b, op
+    air.ssa out, type
+end
+
+@from "LLVM Language Reference, add Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.add out, a, b => air.binary out, a, b, 0, air.i32
+@from "LLVM Language Reference, sub Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.sub out, a, b => air.binary out, a, b, 1, air.i32
+@from "LLVM Language Reference, mul Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.mul out, a, b => air.binary out, a, b, 2, air.i32
+@from "LLVM Language Reference, udiv Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.udiv out, a, b => air.binary out, a, b, 3, air.i32
+@from "LLVM Language Reference, sdiv Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.sdiv out, a, b => air.binary out, a, b, 4, air.i32
+@from "LLVM Language Reference, urem Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.urem out, a, b => air.binary out, a, b, 5, air.i32
+@from "LLVM Language Reference, srem Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.srem out, a, b => air.binary out, a, b, 6, air.i32
+@from "LLVM Language Reference, shl Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.shl out, a, b => air.binary out, a, b, 7, air.i32
+@from "LLVM Language Reference, lshr Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.lshr out, a, b => air.binary out, a, b, 8, air.i32
+@from "LLVM Language Reference, ashr Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.ashr out, a, b => air.binary out, a, b, 9, air.i32
+@from "LLVM Language Reference, and Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.and out, a, b => air.binary out, a, b, 10, air.i32
+@from "LLVM Language Reference, or Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.or out, a, b => air.binary out, a, b, 11, air.i32
+@from "LLVM Language Reference, xor Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.xor out, a, b => air.binary out, a, b, 12, air.i32
+@from "LLVM Language Reference, fadd Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.fadd out, a, b => air.binary out, a, b, 0, air.f32
+@from "LLVM Language Reference, fsub Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.fsub out, a, b => air.binary out, a, b, 1, air.f32
+@from "LLVM Language Reference, fmul Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.fmul out, a, b => air.binary out, a, b, 2, air.f32
+@says "floating-point division shares LLVM bitcode binop 4 with signed integer division"
+@from "LLVM Language Reference, fdiv Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.fdiv out, a, b => air.binary out, a, b, 4, air.f32
+@says "floating-point remainder shares LLVM bitcode binop 6 with signed integer remainder"
+@from "LLVM Language Reference, frem Instruction; LLVM bitcode FUNCTION_BLOCK BINOP"
+rule air.frem out, a, b => air.binary out, a, b, 6, air.f32
+
+@says "grid and computed indices are unsigned i32; widen before forming the address"
+@from "LLVM Language Reference, zext and getelementptr Instructions; LLVM bitcode FUNCTION_BLOCK"
+rule air.address out, buffer, index
+    air.require index, air.i32
+    let .next = air_state[1]
+    air.bc.rec 3, .next - index, 2, 1
+    air.ssa .wide, 2
+    let .gep = air_state[1]
+    let .pointer = air_value_type[buffer]
+    let .element = 1 + 2 * (.pointer == 5)
+    air.bc.rec 43, 0, .element, .gep - buffer, .gep - .wide
+    air.ssa out, .pointer
+end
+
+@from "LLVM Language Reference, load Instruction; LLVM bitcode FUNCTION_BLOCK LOAD"
+rule air.load out, buffer, index
+    air.in.body
+    let .binding = buffer - air_module_values
+    assert (.binding >= 0) & (.binding < air_state[0]), "AIR load needs a device buffer"
+    assert air_arg_access[.binding] != air.write, "AIR cannot load a write-only buffer"
+    air.address .addr, buffer, index
+    let .next = air_state[1]
+    let .element = 1 + 2 * (air_value_type[buffer] == 5)
+    air.bc.rec 20, .next - .addr, .element, 3, 0
+    air.ssa out, .element
+end
+
+@from "LLVM Language Reference, store Instruction; LLVM bitcode FUNCTION_BLOCK STORE"
+rule air.store buffer, index, value
+    air.in.body
+    let .binding = buffer - air_module_values
+    assert (.binding >= 0) & (.binding < air_state[0]), "AIR store needs a device buffer"
+    assert air_arg_access[.binding] != air.read, "AIR cannot store a read-only buffer"
+    let .element = 1 + 2 * (air_value_type[buffer] == 5)
+    air.require value, .element
+    air.address .addr, buffer, index
+    let .next = air_state[1]
+    air.bc.rec 44, .next - .addr, .next - value, 3, 0
+end
+
+@from "LLVM Language Reference, ret Instruction; LLVM bitcode FUNCTION_BLOCK RET"
+rule air.ret
+    air.in.body
+    air.bc.rec 10
+    ghost air_state[4] = 1
+end

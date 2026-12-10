@@ -18,12 +18,13 @@ Finish Track B1 and merge (or green-check) it before starting Track B2. Any mach
 
 ## 1a. Formal ISA specification & coverage manifests (`docs/isa/*.json`)
 
-Every implemented ISA (`x64`, `a64`, `rv64`, `wasm`, `ebpf`) and planned target ISA (`spirv`, `tileir`, etc.) has a formal Schema v2 JSON manifest in `docs/isa/<isa>.json`, extracted directly from authoritative upstream machine-readable specifications via [`tools/extract_isa_spec.py`](../tools/extract_isa_spec.py):
+Every implemented and planned ISA has a formal Schema v2 JSON manifest in `docs/isa/<isa>.json`, extracted directly from authoritative upstream machine-readable specifications via [`tools/extract_isa_spec.py`](../tools/extract_isa_spec.py):
 
 - **x86-64** (`docs/isa/x64.json`): Intel XED (`intelxed/xed`, Apache-2.0)
 - **AArch64** (`docs/isa/a64.json`): Arm Machine Readable Architecture XML (`ISA_A64_xml_A_profile`)
 - **RISC-V 64** (`docs/isa/rv64.json`): RISC-V International (`riscv/riscv-opcodes`)
 - **WebAssembly 2.0** (`docs/isa/wasm.json`): W3C WebAssembly Core Specification (`WebAssembly/spec`)
+- **Metal AIR** (`docs/isa/air.json`): LLVM 13.0.1 Language Reference instruction catalog
 - **eBPF** (`docs/isa/ebpf.json`): IETF RFC 9669 (`rfc9669.txt`)
 - **SPIR-V** (`docs/isa/spirv.json`, planned): Khronos `SPIRV-Headers` (`spirv.core.grammar.json`)
 - **CUDA Tile IR** (`docs/isa/tileir.json`, planned): NVIDIA `cuda-tile` (`BytecodeOpcodes.td`)
@@ -42,7 +43,7 @@ python3 tools/isa_coverage.py --json                  # Machine-readable coverag
 python3 tools/extract_isa_spec.py --all               # Regenerate formal manifests from upstream specs
 ```
 
-`--check` enforces zero drift: every library in `tools/lint.py` must have an `implemented` manifest, every public `rule` head in `lib/<isa>.fi` must map (directly, via `mnemonic_aliases`, or via `pseudo_rules`) to a formal instruction in `families[].instructions`, and `register_classes.implemented` must match `lib/<isa>.fi` exactly.
+`--check` enforces zero drift: every library in `tools/lint.py` must have an `implemented` manifest, every public `rule` head in `lib/<isa>.fi` must map (directly, via `mnemonic_aliases`, or via `pseudo_rules`) to a formal instruction in `families[].instructions`, and `register_classes.implemented` must match `lib/<isa>.fi` exactly. For a shape that starts with an instruction, its first mnemonic is the head.
 
 ---
 

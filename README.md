@@ -33,6 +33,22 @@ To assemble a Mach-O source directly, sign the output before running it. For exa
 codesign --force --sign - --timestamp=none --identifier fiatasm build/fiat-local
 ```
 
+## Metal compute
+
+Fiat emits binary AIR 2.5 for macOS 13+. The example adds two float buffers element by element.
+
+```sh
+make fiat0
+build/fiat0 spikes/air.fi build/vector_add.air
+xcrun --sdk macosx metal -target air64-apple-macosx13.0 build/vector_add.air -o build/vector_add.metallib
+```
+
+Include `lib/air.fi` and declare an `air.kernel` with ordered `air.buffer` bindings. Each buffer has an `air.i32` or `air.f32` element type and `air.read`, `air.write` or `air.read_write` access. Put `air.const.i32` and `air.const.f32` declarations after `air.constants` and instructions after `air.body`. Operands are SSA values. Index buffers with `air.tid` or a computed i32 value. Finish with `air.ret` and `air.finish`. Dispatch as many threads as the buffers have elements.
+
+Run `python3 tools/isa_coverage.py --detail air` for coverage against the LLVM IR instruction catalog. `make aircheck` runs the portable gate. With LLVM 18 installed, add `AIR_LLVM_BIN=/usr/lib/llvm-18/bin` to compare the kernels with LLVM as CI does.
+
+The Metal toolchain is needed to package the AIR and for `make air-metal`. Run `make air-gpu` on a Mac with a Metal device to test the example on hardware.
+
 ## Repository
 
 | Path | What |
@@ -51,6 +67,7 @@ codesign --force --sign - --timestamp=none --identifier fiatasm build/fiat-local
 | `lib/dev.fi` `lib/linux.fi` `lib/elf.fi` `lib/std.fi` | Device slots, Linux startup, static ELF, helpers |
 | `lib/macos.fi` `lib/macho.fi` | Apple arm64 startup and devices, dynamic Mach-O executable format |
 | `lib/wasm.fi` | WebAssembly seed |
+| `lib/air.fi` | Apple Metal AIR compute bytecode |
 | `include/fiat.h` | Library ABI |
 | `tools/dis.py` | Disassembler: the same rules, run backwards |
 | `lib/x64-on-a64.fi` | Translation sketch: x86-64 source to AArch64 bytes |
