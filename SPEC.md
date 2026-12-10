@@ -44,6 +44,7 @@ The core knows these. Anything else is looked up as a rule.
 | `next STATEMENT` | inside a rule: the same, as if this rule and all that outrank it did not exist |
 | `ghost NAME = E` / `ghost NAME[E] = E` | compile-time state, see 5.2 |
 | `include "path"` | splice a file's lines here. Relative to the including file. Cycles are errors |
+| `with "path"` | apply an overlay file of rules and shapes, see 12. Relative to the containing file. Top level only |
 
 `emit` checks range: for W < 8, `-(2^(8W-1)) <= v < 2^(8W)`.
 
@@ -364,9 +365,9 @@ Tuning needs no language of its own. A tuning file is a file of rules, laid over
     | v == 0 => xor d, d
     end
 
-- `--with` may repeat. Overlay rules are visible from the first line and **outrank every rule of the program**. Later files outrank earlier ones.
-- An overlay holds only rules and shapes.
-- It is an input: named in provenance and part of every memo key.
+- `--with` may repeat. A source file may also apply overlays with `with "path"` (resolved relative to the containing file, like `include`). Overlay rules and shapes are visible from the first line and **outrank every rule of the program**. Later overlays outrank earlier ones, and CLI `--with` outranks source `with "path"`.
+- An overlay holds only rules and shapes (`with` inside an overlay is an error; `include` may still splice rules and shapes).
+- Every overlay (CLI or source) is an input: named in provenance and part of every memo key.
 - `--coverage` says how often each overlay rule was applied. `@for "RULE-ID"` names the rule it was written against, and coverage reports it as stale once that rule has changed.
 
 So that choices can be named, libraries give each encoding its own rule (`jmp.short`, `jmp.near`) and let the plain word choose.

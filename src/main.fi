@@ -64,7 +64,7 @@ main:
     call arena_alloc
     mov s3, r0                              ; s3 = Buf* top
 
-    ; Parse leading `--with FILE` options starting at arg index 1
+    ; Scan leading `--with FILE` options starting at arg index 1
     set s1, 1                               ; s1 = current arg index `a`
 .opt_loop:
     mov r0, s1
@@ -75,18 +75,6 @@ main:
     lea r1, str_opt_with
     call cstr_eq
     jeq r0, 0, .opts_done
-    ; Reset CTX_LINES, load overlay file, parse into `over`
-    set r0, 0
-    st [ctx + CTX_LINES + BUF_LEN], r0
-    mov r0, s1
-    add r0, 1
-    dev DEV_ARG
-    set r1, 0
-    call load_file
-    mov r0, s2                              ; over
-    set r1, 0
-    set r2, 0
-    call parse_blocks
     add s1, 2
     jmp .opt_loop
 
@@ -101,6 +89,63 @@ main:
     dev DEV_EXIT
 
 .args_ok:
+    ; Load IN.fi (argv[a]) first, collecting any source-level `with "path"` overlays
+    set r0, 0
+    st [ctx + CTX_IN_OVER], r0
+    st [ctx + CTX_LINES + BUF_LEN], r0
+    st [ctx + CTX_SRC_OVERS + BUF_LEN], r0
+    mov r0, s1
+    dev DEV_ARG
+    set r1, 0
+    call load_file
+    mov r0, s3                              ; top
+    set r1, 0
+    set r2, 0
+    call parse_blocks
+
+    ; Load source `with` overlays first, then CLI `--with` overlays so CLI outranks source
+    set r0, 1
+    st [ctx + CTX_IN_OVER], r0
+    set s4, 0                               ; byte offset into CTX_SRC_OVERS
+.src_over_loop:
+    ld r1, [ctx + CTX_SRC_OVERS + BUF_LEN]
+    jae s4, r1, .cli_over_start
+    set r0, 0
+    st [ctx + CTX_LINES + BUF_LEN], r0
+    ld r0, [ctx + CTX_SRC_OVERS + BUF_DATA]
+    add r0, s4
+    ld r0, [r0 + 0]                         ; char* path
+    set r1, 0
+    call load_file
+    mov r0, s2                              ; over
+    set r1, 0
+    set r2, 0
+    call parse_blocks
+    add s4, 8
+    jmp .src_over_loop
+
+.cli_over_start:
+    set s4, 1                               ; CLI `--with` arg index
+.cli_over_loop:
+    jae s4, s1, .cli_over_done
+    set r0, 0
+    st [ctx + CTX_LINES + BUF_LEN], r0
+    mov r0, s4
+    add r0, 1
+    dev DEV_ARG
+    set r1, 0
+    call load_file
+    mov r0, s2                              ; over
+    set r1, 0
+    set r2, 0
+    call parse_blocks
+    add s4, 2
+    jmp .cli_over_loop
+
+.cli_over_done:
+    set r0, 0
+    st [ctx + CTX_IN_OVER], r0
+
     ; Register overlay rules and shapes
     ld r4, [s2 + BUF_DATA]                  ; Node* cursor
     ld r5, [s2 + BUF_LEN]
@@ -153,18 +198,6 @@ main:
     mov r1, s0
     sub r1, r0
     st [ctx + CTX_ARG_COUNT], r1
-
-    ; Reset CTX_LINES, load IN.fi (argv[a]), parse into `top`
-    set r0, 0
-    st [ctx + CTX_LINES + BUF_LEN], r0
-    mov r0, s1
-    dev DEV_ARG
-    set r1, 0
-    call load_file
-    mov r0, s3                              ; top
-    set r1, 0
-    set r2, 0
-    call parse_blocks
 
     ; Run settle loop
     mov r0, s3

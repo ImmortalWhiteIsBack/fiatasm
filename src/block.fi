@@ -374,6 +374,33 @@ parse_blocks:
     jeq r1, r2, .stray_end
     ld r2, [ctx + CTX_KW_ELSE]
     jeq r1, r2, .stray_else
+    jne s2, 0, .plain_stmt
+    ld r2, [ctx + CTX_IN_OVER]
+    jne r2, 0, .plain_stmt
+    ld r2, [ctx + CTX_KW_WITH]
+    jne r1, r2, .plain_stmt
+    ld r0, [s3 + LINE_N]
+    jne r0, 2, .bad_with
+    ld r0, [s4 + TOK_SIZE + TOK_K]
+    jne r0, TOK_STR_K, .bad_with
+    ld r0, [s3 + LINE_FILE]
+    ld r1, [s4 + TOK_SIZE + TOK_V]
+    ld r2, [s4 + TOK_SIZE + TOK_N]
+    call resolve_rel_path
+    mov r1, ctx
+    add r1, 208
+    st [r1 + 0], r0
+    mov r0, ctx
+    add r0, CTX_SRC_OVERS
+    set r2, 8
+    call buf_put
+    add s1, 1
+    jmp .loop
+.bad_with:
+    ld r0, [s3 + LINE_FILE]
+    ld r1, [s3 + LINE_NUM]
+    lea r2, str_bad_with
+    call die_msg
 
 .plain_stmt:
     ; Allocate temporary Node on permanent arena? Better: build in arena P (or stack-safe arena P)

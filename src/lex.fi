@@ -148,6 +148,7 @@ lex_init:
     kw.set CTX_OP_MINUS,  str_op_minus
     kw.set CTX_OP_TILDE,  str_op_tilde
     kw.set CTX_OP_BANG,   str_op_bang
+    kw.set CTX_KW_WITH,   str_kw_with
     return
 
 ; sym_intern(ptr=r0, len=r1) -> r0 (Sym*). Preserves s0..s4.
@@ -707,58 +708,11 @@ load_file:
     push r0
 
 .build_path:
-    ; Build relative or absolute path in permanent arena (stack top = prefix Sym* or 0)
-    ld r2, [r5 + TOK_SIZE + TOK_V]          ; inc_str ptr
-    ld r3, [r5 + TOK_SIZE + TOK_N]          ; inc_str len
-    push r2
-    push r3
-    ; Check if inc_str starts with '/'
-    set r4, 0                               ; r4 = dir prefix len
-    jeq r3, 0, .no_dir
-    ld1 r0, [r2 + 0]
-    jeq r0, '/', .no_dir
-    ; Find last '/' in s0 (current file path)
+    ; Resolve relative or absolute path in permanent arena (stack top = prefix Sym* or 0)
     mov r0, s0
-    call cstr_len
-    mov r4, r0
-.find_sl:
-    jeq r4, 0, .no_dir
-    sub r4, 1
-    mov r0, s0
-    add r0, r4
-    ld1 r0, [r0 + 0]
-    jne r0, '/', .find_sl
-    add r4, 1                               ; include the '/'
-.no_dir:
-    pop r3                                  ; inc_str len
-    pop r2                                  ; inc_str ptr
-    push r2
-    push r3
-    push r4
-    mov r1, r4
-    add r1, r3
-    add r1, 1                               ; + NUL
-    mov r0, ctx
-    add r0, CTX_ARENA_P
-    call arena_alloc
-    mov r5, r0                              ; r5 = new path buffer
-    pop r4                                  ; dir prefix len
-    push r5
-    push r4
-    mov r1, s0
-    mov r2, r4
-    call mem_copy                           ; copy dir prefix
-    pop r4
-    pop r5
-    pop r3                                  ; inc_str len
-    pop r2                                  ; inc_str ptr
-    push r5
-    mov r0, r5
-    add r0, r4
-    mov r1, r2
-    mov r2, r3
-    call mem_copy                           ; copy inc_str
-    pop r0                                  ; r0 = new path (already NUL-terminated by arena_alloc)
+    ld r1, [r5 + TOK_SIZE + TOK_V]          ; inc_str ptr
+    ld r2, [r5 + TOK_SIZE + TOK_N]          ; inc_str len
+    call resolve_rel_path
     pop r1                                  ; r1 = prefix Sym* (or 0 for include)
     jne r1, 0, .call_use
     mov r1, s1
@@ -801,6 +755,59 @@ load_file:
     jmp .line_loop
 
 .done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; resolve_rel_path(base_file=r0, rel_ptr=r1, rel_len=r2) -> r0 (NUL-terminated char* in arena P). Preserves s0..s4.
+resolve_rel_path:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; base_file (may be 0)
+    mov s1, r1                              ; rel_ptr
+    mov s2, r2                              ; rel_len
+    set s3, 0                               ; dir prefix len
+    jeq s0, 0, .no_dir
+    jeq s2, 0, .no_dir
+    ld1 r0, [s1 + 0]
+    jeq r0, '/', .no_dir
+    mov r0, s0
+    call cstr_len
+    mov s3, r0
+.find_sl:
+    jeq s3, 0, .no_dir
+    sub s3, 1
+    mov r0, s0
+    add r0, s3
+    ld1 r0, [r0 + 0]
+    jne r0, '/', .find_sl
+    add s3, 1                               ; include '/'
+.no_dir:
+    mov r1, s3
+    add r1, s2
+    add r1, 1                               ; + NUL
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    call arena_alloc
+    mov s4, r0                              ; new path buffer
+    jeq s3, 0, .copy_rel
+    mov r1, s0
+    mov r2, s3
+    call mem_copy
+.copy_rel:
+    mov r0, s4
+    add r0, s3
+    mov r1, s1
+    mov r2, s2
+    call mem_copy
+    mov r0, s4
     pop s4
     pop s3
     pop s2
@@ -906,4 +913,8 @@ str_bad_inc:
     emit 1, "include ", 34, "path", 34, 0
 str_bad_use:
     emit 1, "use ", 34, "path", 34, " as P", 0
+str_kw_with:
+    emit 1, "with", 0
+str_bad_with:
+    emit 1, "with ", 34, "path", 34, 0
 align 4

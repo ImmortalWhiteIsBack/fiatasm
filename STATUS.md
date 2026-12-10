@@ -26,11 +26,11 @@ Single source of truth for what is true of the codebase right now. Update this f
 
 ## Implementations
 
-- **`src/fiat-{x64,a64,rv64}.fi`** (self-hosted core, portable Lira): implements `SPEC.md` §§1–6, §10.2 (`use "path" as P` / `bytes(P)`), `--with`, and `DEV_TRACE` (slot 8). 97/97 conformance tests pass on x86-64, AArch64, and RISC-V 64; self-hosts `A = B = C` at 29,224 bytes (x64) / 28,628 bytes (a64) / 33,240 bytes (rv64); all 9 cross-build routes `{x64, a64, rv64} × {x64, a64, rv64}` byte-identical.
+- **`src/fiat-{x64,a64,rv64}.fi`** (self-hosted core, portable Lira): implements `SPEC.md` §§1–6, §10.2 (`use "path" as P` / `bytes(P)`), `--with` and source-level `with "path"`, and `DEV_TRACE` (slot 8). 99/99 conformance tests pass on x86-64, AArch64, and RISC-V 64; self-hosts `A = B = C` (<= 32 KiB on x64); all 9 cross-build routes `{x64, a64, rv64} × {x64, a64, rv64}` byte-identical.
 - **`src/fiat-macos-arm64.fi`** (same core, Apple silicon): native conformance tests pass and signed stages `A = B = C`. Linux ELF output from macOS matches the C bootstrap. Unsigned Mach-O matches across Linux x64, AArch64 and RISC-V 64 cross-builds. `make check` selects the native gate on Apple silicon.
 - **`build/libfiat.a` (`src/libfiat.c` + `src/libfiat-{x64,a64}.fi`)** (embeddable C library): implements `include/fiat.h` (`SPEC.md` §§8–9) over the position-independent Lira blob with zero syscalls, virtual overlays, `DEV_DIR`, `DEV_TRACE`, `longjmp` error recovery, and per-build memory reclamation.
-- **`build/fiatd` & `build/fiat-client` (`src/fiatd.c`, `src/fiatc.c`)**: multi-threaded Unix-socket resident daemon (`SPEC.md` §10.4) with comment-insensitive early cutoff, per-client isolation, and transparent in-process fallback.
-- **`seed/fiat0.c`** (stage 0 bootstrap & reference CLI, C99): implements `SPEC.md` §§1–6, 10.1 (`--session` memo + LRU eviction), 10.2 (`use`/`bytes`), 11–13 (`--trace`, `--why`, `--listing`, `--provenance`, `--provenance-note`, `--dwarf`, `--coverage`, `--stats`, `--with`, `--names`, `--probe`). 97/97 conformance tests pass; ASan/UBSan + `spikes/twins.py` (vs `build/fiat-x64`) clean.
+- **`build/fiatd` & `build/fiat-client` (`src/fiatd.c`, `src/fiatc.c`)**: multi-threaded Unix-socket resident daemon (`SPEC.md` §10.4) with comment-insensitive early cutoff (including transitive `include` and `with` targets), per-client isolation, and transparent in-process fallback.
+- **`seed/fiat0.c`** (stage 0 bootstrap & reference CLI, C99): implements `SPEC.md` §§1–6, 10.1 (`--session` memo + LRU eviction), 10.2 (`use`/`bytes`), 11–13 (`--trace`, `--why`, `--listing`, `--provenance`, `--provenance-note`, `--dwarf`, `--coverage`, `--stats`, `--with` / `with "path"`, `--names`, `--probe`). 99/99 conformance tests pass; ASan/UBSan + `spikes/twins.py` (vs `build/fiat-x64`) clean.
 - `seed/lab.py` has been retired; `seed/fiat0.c` and `src/fiat-*.fi` are the two independent implementations.
 
 ## Libraries

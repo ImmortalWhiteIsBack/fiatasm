@@ -813,5 +813,15 @@ use "u1.fi"
 === use-unknown-bytes
 emit 1, len(bytes(nope))
 --- ! unknown
-
+=== with-bad-syntax
+with 123
+--- ! with "path"
+=== with-param-in-rule
+rule go with, v
+    with v
+end
+rule b x => emit 1, x
+go b, 42
+---
+2a
 

@@ -171,7 +171,7 @@ static void die(Where w, const char *m) {
   exit(1);
 }
 
-static Sym *k_end, *k_else, *k_if, *k_rule, *k_let, *k_emit, *k_fill, *k_org, *k_assert, *k_ghost, *k_next, *k_include, *k_use, *k_as, *k_bytes, *k_known, *k_has, *k_last, *k_fits, *k_len, *k_file, *k_arg,
+static Sym *k_end, *k_else, *k_if, *k_rule, *k_let, *k_emit, *k_fill, *k_org, *k_assert, *k_ghost, *k_next, *k_include, *k_with, *k_use, *k_as, *k_bytes, *k_known, *k_has, *k_last, *k_fits, *k_len, *k_file, *k_arg,
   *o_arrow, *o_bar, *o_colon, *o_comma, *o_lb, *o_rb, *o_lp, *o_rp, *o_dollar, *o_eq, *o_q, *o_at, *o_minus, *o_tilde, *o_bang;
 static int is(Tok t, int k, Sym *s) { return t.k == k && t.u.s == s; }
 static int sameT(Tok *a, int n, Tok *b, int m) {
@@ -266,6 +266,7 @@ static Note *parse_note(Span t) {
   return nt;
 }
 static void load_unit(const char *path, Sym *prefix, Where w, int depth);
+static char **src_overs; static int nsrc_overs, cap_src_overs, loading_overlay;
 static void load(const char *path, int depth) {
   i64 n; char *d = slurp(path, &n);
   if (!d) { char m[600]; snprintf(m, sizeof m, "cannot read %s", path); die((Where){0, 0}, m); return; }
@@ -408,6 +409,16 @@ static int parse(Nodes *out, int p, int inner) {
   while (p < nL && !session_die) {
     Span t = L[p].t; Where w = L[p].w; Note *notes = L[p].notes; Tok h = t.t[0];
     if (inner && (is(h, ID, k_end) || is(h, ID, k_else) || is(h, OP, o_bar))) return p;
+    if (!inner && !loading_overlay && is(h, ID, k_with)) {
+      if (t.n != 2 || t.t[1].k != STR) { die(w, "with \"path\""); return p; }
+      char fp[1024]; const char *sl = w.file ? strrchr(w.file, '/') : 0;
+      int dl = t.t[1].u.b[0] == '/' || !sl ? 0 : (int)(sl - w.file + 1);
+      snprintf(fp, sizeof fp, "%.*s%.*s", dl, w.file ? w.file : "", t.t[1].n, t.t[1].u.b);
+      char *cp = NEW(P, char, strlen(fp) + 1); strcpy(cp, fp);
+      if (nsrc_overs == cap_src_overs) src_overs = realloc(src_overs, sizeof *src_overs * (size_t)(cap_src_overs = cap_src_overs * 2 + 16));
+      src_overs[nsrc_overs++] = cp;
+      p++; continue;
+    }
     if (is(h, ID, k_if)) {
       Node n = {0}; n.k = IF; n.t = cut(t, 1, t.n); n.w = w; n.notes = notes; p = parse(&n.a, p + 1, 1);
       if (begins(p, ID, k_else)) p = parse(&n.b, p + 1, 1);
@@ -1987,6 +1998,23 @@ static int run_probe(const char *lib_path) {
   return 0;
 }
 
+static void clear_overlays(void) {
+  for (int i = 0; i < nover_list; i++) over_list[i]->pat[0].t.u.s->over = 0;
+  nover_list = 0; noversh_list = 0; overshapes = 0;
+}
+static void register_overlays(Nodes *over) {
+  for (int i = 0; i < over->c && !session_die; i++) {
+    Node *n = &over->n[i];
+    if (n->k == RULE) {
+      Sym *h = n->r->pat[0].t.u.s; n->r->over = 1; n->r->older = h->over; h->over = n->r;
+      over_list = realloc(over_list, sizeof(Rule *) * (size_t)(nover_list + 1)); over_list[nover_list++] = n->r;
+    } else if (n->k == SHAPE) {
+      n->sh->over = 1; n->sh->older = overshapes; overshapes = n->sh;
+      oversh_list = realloc(oversh_list, sizeof(Shape *) * (size_t)(noversh_list + 1)); oversh_list[noversh_list++] = n->sh;
+    } else die(n->w, "an overlay holds only rules");
+  }
+}
+
 /* ---------------------------------------------------------------- --session mode for spikes/settle.py */
 static int run_session(void) {
   session_mode = 1; memo_on = 1;
@@ -2017,10 +2045,20 @@ static int run_session(void) {
     } else if (!strncmp(line, "BUILD ", 6)) {
       const char *root = line + 6;
       memo_build_id++;
-      session_die = 0; session_err[0] = 0; nL = 0;
-      Nodes top = {0};
+      clear_overlays();
+      session_die = 0; session_err[0] = 0; nL = 0; nsrc_overs = 0; loading_overlay = 0;
+      Nodes top = {0}, over = {0};
       load(root, 0);
       if (!session_die) parse(&top, 0, 0);
+      if (!session_die && nsrc_overs > 0) {
+        loading_overlay = 1;
+        for (int i = 0; i < nsrc_overs && !session_die; i++) {
+          nL = 0; load(src_overs[i], 0);
+          if (!session_die) parse(&over, 0, 0);
+        }
+        loading_overlay = 0;
+        if (!session_die) register_overlays(&over);
+      }
       if (!session_die) settle_nodes(top);
       memo_evict(memo_max_age);
       if (session_die) {
@@ -2042,21 +2080,21 @@ static int run_session(void) {
 /* ---------------------------------------------------------------- main */
 int main(int argc, char **argv) {
   struct { Sym **p; const char *s; } kw[] = {{&k_end,"end"},{&k_else,"else"},{&k_if,"if"},{&k_rule,"rule"},{&k_let,"let"},{&k_emit,"emit"},{&k_fill,"fill"},{&k_org,"org"},
-    {&k_assert,"assert"},{&k_ghost,"ghost"},{&k_next,"next"},{&k_include,"include"},{&k_use,"use"},{&k_as,"as"},{&k_bytes,"bytes"},{&k_known,"known"},{&k_has,"has"},{&k_last,"last"},{&k_fits,"fits"},{&k_len,"len"},{&k_file,"file"},{&k_arg,"arg"},
+    {&k_assert,"assert"},{&k_ghost,"ghost"},{&k_next,"next"},{&k_include,"include"},{&k_with,"with"},{&k_use,"use"},{&k_as,"as"},{&k_bytes,"bytes"},{&k_known,"known"},{&k_has,"has"},{&k_last,"last"},{&k_fits,"fits"},{&k_len,"len"},{&k_file,"file"},{&k_arg,"arg"},
     {&o_arrow,"=>"},{&o_bar,"|"},{&o_colon,":"},{&o_comma,","},{&o_lb,"["},{&o_rb,"]"},{&o_lp,"("},{&o_rp,")"},{&o_dollar,"$"},{&o_eq,"="},{&o_q,"?"},{&o_at,"@"},{&o_minus,"-"},{&o_tilde,"~"},{&o_bang,"!"}};
   for (size_t i = 0; i < sizeof kw / sizeof *kw; i++) *kw[i].p = sy(kw[i].s);
 
   int a = 1, opt_stats = 0, opt_cov = 0, opt_prov_note = 0, opt_dwarf = 0;
   const char *opt_trace = 0, *opt_why = 0, *opt_prov = 0, *opt_names = 0;
-  char *overs[64]; int novers = 0;
+  char *cli_overs[64]; int ncli_overs = 0;
   Nodes over = {0}, top = {0};
 
   while (a < argc && argv[a][0] == '-' && argv[a][1] == '-') {
     if (!strcmp(argv[a], "--probe") && a + 1 < argc) return run_probe(argv[a + 1]);
     if (!strcmp(argv[a], "--session")) return run_session();
     if (!strcmp(argv[a], "--with") && a + 1 < argc) {
-      if (novers < 64) overs[novers++] = argv[a + 1];
-      nL = 0; load(argv[a + 1], 0); parse(&over, 0, 0); a += 2;
+      if (ncli_overs < 64) cli_overs[ncli_overs++] = argv[a + 1];
+      a += 2;
     } else if (!strcmp(argv[a], "--stats")) { opt_stats = 1; a++; }
     else if (!strcmp(argv[a], "--listing")) { listing = 1; a++; }
     else if (!strcmp(argv[a], "--coverage")) { opt_cov = 1; a++; }
@@ -2071,23 +2109,22 @@ int main(int argc, char **argv) {
   if (argc - a < 2) { fputs("usage: fiat0 [OPTION...] IN.fi OUT [ARG...]\n", stderr); return 2; }
 
   tracing = (opt_trace || opt_why || opt_prov || opt_prov_note || opt_dwarf) ? 1 : 0;
-  if (want_provenance) {
-    /* Re-record SHA-256 of any --with files parsed before --provenance flag appeared */
-    for (int i = 0; i < novers; i++) { i64 n; char *d = slurp(overs[i], &n); if (d) free(d); }
-  }
 
-  for (int i = 0; i < over.c; i++) {
-    Node *n = &over.n[i];
-    if (n->k == RULE) {
-      Sym *h = n->r->pat[0].t.u.s; n->r->over = 1; n->r->older = h->over; h->over = n->r;
-      over_list = realloc(over_list, sizeof(Rule *) * (size_t)(nover_list + 1)); over_list[nover_list++] = n->r;
-    } else if (n->k == SHAPE) {
-      n->sh->over = 1; n->sh->older = overshapes; overshapes = n->sh;
-      oversh_list = realloc(oversh_list, sizeof(Shape *) * (size_t)(noversh_list + 1)); oversh_list[noversh_list++] = n->sh;
-    } else die(n->w, "an overlay holds only rules");
-  }
+  /* Load root source first (collecting any source-level `with "path"` directives) */
+  nsrc_overs = 0; loading_overlay = 0; nL = 0;
+  load(argv[a], 0); parse(&top, 0, 0);
 
-  nL = 0; load(argv[a], 0); parse(&top, 0, 0); args = argv + a + 2; nargs = argc - a - 2;
+  /* Load source `with` overlays first, then CLI `--with` overlays so CLI outranks source */
+  int novers = nsrc_overs + ncli_overs;
+  char **overs = novers ? malloc(sizeof *overs * (size_t)novers) : 0;
+  for (int i = 0; i < nsrc_overs; i++) overs[i] = src_overs[i];
+  for (int i = 0; i < ncli_overs; i++) overs[nsrc_overs + i] = cli_overs[i];
+  loading_overlay = 1;
+  for (int i = 0; i < novers; i++) { nL = 0; load(overs[i], 0); parse(&over, 0, 0); }
+  loading_overlay = 0;
+  register_overlays(&over);
+
+  args = argv + a + 2; nargs = argc - a - 2;
   settle_nodes(top);
 
   if (opt_trace) write_trace_file(opt_trace, errs.n == 0);

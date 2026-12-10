@@ -157,9 +157,12 @@ static int hash_unit(Conn *c, const char *path, uint64_t *h, int depth) {
     while (ls < le && (buf[ls] == ' ' || buf[ls] == '\t' || buf[ls] == '\r')) ls++;
     if (ls == le || buf[ls] == ';') continue;
 
-    /* Detect include "..." to hash transitive dependencies */
-    if (le - ls > 9 && !memcmp(buf + ls, "include ", 8)) {
-      size_t q = ls + 8;
+    /* Detect include "..." or with "..." to hash transitive dependencies */
+    size_t kwlen = 0;
+    if (le - ls > 9 && !memcmp(buf + ls, "include ", 8)) kwlen = 8;
+    else if (le - ls > 6 && !memcmp(buf + ls, "with ", 5)) kwlen = 5;
+    if (kwlen) {
+      size_t q = ls + kwlen;
       while (q < le && (buf[q] == ' ' || buf[q] == '\t')) q++;
       if (q < le && buf[q] == '"') {
         size_t q2 = q + 1;

@@ -54,3 +54,7 @@ Recurring pitfalls and their recoveries. Read before starting work; add an entry
 - **In rule patterns, `x : y` is parsed identically to `x:y` (capture `x` of class `y`).** Because spaces only separate tokens in Fiat's lexer, writing `rule field f : ty` captures `f` with class `ty` instead of matching a literal `:` separator followed by `ty`.
   - Do: use `::` (two colons) or `,` as literal separators between two captures in rule patterns (e.g. `rule field f :: ty`).
   - Learned while building `lib/types.fi` (`#24`).
+
+- **Intercepting new directive keywords in `load()` breaks rule bodies that use the same word as a parameter.** `load()` runs before block parsing, so matching `with` there intercepted `with t` inside `rule x.jz with, without, t` (`lib/x64-on-a64.fi`).
+  - Do: handle top-level directives like `with "path"` in `parse()` / `parse_blocks()` under `!inner` (using `Line.w.file` / `LINE_FILE` for relative paths) so rule bodies remain unaffected.
+  - Learned during issue #26 (`with "path"`).

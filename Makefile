@@ -18,7 +18,6 @@ build/fiat0: seed/fiat0.c
 build/fiat0-san: seed/fiat0.c
 	@mkdir -p build
 	$(CC) -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@ $<
-
 ifeq ($(HOST),Darwin-arm64)
 HOST_FIAT = $(MAC)
 CHECKS = machocheck wasm twins settle
@@ -60,7 +59,7 @@ $(MAC): $(MAC_SRC) src/*.fi lib/*.fi build/fiat0
 	$(call assemble_macos,$(F),$<,$@)
 else
 HOST_FIAT = build/fiat-x64
-CHECKS = isa elfcheck libfiat search m7 m8 wave3 wave4 wave6 wave7 types lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse
+CHECKS = isa elfcheck libfiat search withcheck m7 m8 wave3 wave4 wave6 wave7 types lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse
 smoke: lux
 fiat: build/fiat-x64 build/fiat-a64 build/fiat-rv64
 	python3 tests/run.py build/fiat-x64
@@ -165,6 +164,8 @@ libfiat: build/libfiat.a build/fiat-x64 build/libfiat_blob_a64.h
 	$(QA) build/libfiat_test-a64 200 build/fiat-x64
 search: build/fiat0 build/fiat-x64 build/fiat-a64
 	python3 spikes/search_check.py
+withcheck: build/fiat0 build/fiat-x64 build/fiat-a64 build/fiat-rv64
+	python3 spikes/with_check.py
 m7: build/fiat0
 	python3 spikes/m7_check.py
 build/fiatd: src/fiatd.c include/fiat.h build/libfiat.a
