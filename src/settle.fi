@@ -16,8 +16,9 @@ settle:
     push s3
     push s4
 
-    ld s0, [r0 + BUF_DATA]                  ; s0 = Node* top
-    ld r1, [r0 + BUF_LEN]
+    as r0, *Buf
+    get s0, r0, Buf.data                    ; s0 = Node* top
+    get r1, r0, Buf.len
     set r2, NODE_SIZE
     div r1, r2
     mov s1, r1                              ; s1 = top.c (node count)
@@ -37,8 +38,11 @@ settle:
     lea r6, str_empty
 .init_it:
     jae r3, s1, .init_done
-    st [r5 + ITEM_NODE], r4
-    st [r5 + ITEM_PATH], r6
+    as r5, *Item
+    as r4, *Node
+    as r6, t.ptr
+    set r5, Item.node, r4
+    set r5, Item.path, r6
     add r4, NODE_SIZE
     add r5, ITEM_SIZE
     add r3, 1
@@ -71,7 +75,9 @@ settle:
     st [ctx + CTX_SHAPES], r1
     ld r2, [ctx + CTX_LASTOVER]
     jeq r2, 0, .no_lo
-    st [r2 + SH_OLDER], r1
+    as r2, *Shape
+    as r1, t.ptr
+    set r2, Shape.older, r1
 .no_lo:
     ; Notify host trace device of new round if slot 8 (DEV_TRACE) is populated
     ld r0, [ctx + 8*DEV_TRACE]
@@ -94,7 +100,8 @@ settle:
     mov r5, s4
     mul r5, NODE_SIZE
     add r5, s0                              ; r5 = &top[i]
-    ld r0, [r5 + NODE_K]
+    as r5, *Node
+    get r0, r5, Node.k
     jeq r0, NODE_RULE, .reg_rule
     jeq r0, NODE_SHAPE, .reg_shape
 
@@ -109,9 +116,10 @@ settle:
     st [ctx + CTX_DYN], r1
     st [ctx + CTX_UNDER], r0
     st [ctx + CTX_HAS_ORG], r0
-    ld r0, [r5 + NODE_FILE]
+    as r5, *Node
+    get r0, r5, Node.file
     st [ctx + CTX_AT_FILE], r0
-    ld r0, [r5 + NODE_LINE]
+    get r0, r5, Node.line
     st [ctx + CTX_AT_LINE], r0
 
     ; Try top-level shape window
@@ -141,7 +149,8 @@ settle:
     set r1, 0
     call apply_shape
     pop r6
-    ld r0, [r6 + WIN_USED]
+    as r6, *Win
+    get r0, r6, Win.used
     add s4, r0
     jmp .cell_org
 
@@ -163,30 +172,41 @@ settle:
 
 .reg_rule:
     ; Register rule under its head symbol (newest first for this round)
-    ld r1, [r5 + NODE_PTR]                  ; Rule* r
-    ld r2, [r1 + RULE_PAT]                  ; Pat* pat
+    as r5, *Node
+    get r1, r5, Node.ptr                    ; Rule* r
+    as r1, *Rule
+    get r2, r1, Rule.pat                    ; Pat* pat
     ld r2, [r2 + PAT_TOK + TOK_V]           ; Sym* head
+    as r2, *Sym
     ld r3, [ctx + CTX_ROUND]
-    ld r4, [r2 + SYM_RROUND]
+    get r4, r2, Sym.rround
     set r0, 0
     jne r4, r3, .rr_first
-    ld r0, [r2 + SYM_RULES]
+    get r0, r2, Sym.rules
 .rr_first:
-    st [r1 + RULE_OLDER], r0
-    st [r2 + SYM_RULES], r1
-    st [r2 + SYM_RROUND], r3
+    as r1, *Rule
+    as r2, *Sym
+    as r0, t.ptr
+    as r3, t.i64
+    set r1, Rule.older, r0
+    set r2, Sym.rules, r1
+    set r2, Sym.rround, r3
     add s4, 1
     jmp .cell_loop
 
 .reg_shape:
     ; Register shape (newest first, linked behind overlay shapes)
-    ld r1, [r5 + NODE_PTR]                  ; Shape* sh
+    as r5, *Node
+    get r1, r5, Node.ptr                    ; Shape* sh
+    as r1, *Shape
     ld r0, [ctx + CTX_SHAPES]
-    st [r1 + SH_OLDER], r0
+    as r0, t.ptr
+    set r1, Shape.older, r0
     st [ctx + CTX_SHAPES], r1
     ld r2, [ctx + CTX_LASTOVER]
     jeq r2, 0, .rs_next
-    st [r2 + SH_OLDER], r1
+    as r2, *Shape
+    set r2, Shape.older, r1
 .rs_next:
     add s4, 1
     jmp .cell_loop
@@ -222,19 +242,19 @@ settle:
     ld r5, [r0 + 0]                         ; GCell* g
 .gm_list:
     jeq r5, 0, .gm_next_b
-    ld r0, [r5 + GC_ROUND]
+    as r5, *GCell
+    get r0, r5, GCell.round
     ld r1, [ctx + CTX_ROUND]
     mov r2, r6                              ; default = UNK
     jne r0, r1, .gm_cmp
-    mov r2, r5
-    add r2, GC_VAL
+    lea.f r2, r5, GCell.val
 .gm_cmp:
+    as r5, *GCell
     push r2
     push r5
     push r6
     mov r0, r2
-    mov r1, r5
-    add r1, GC_LAST
+    lea.f r1, r5, GCell.last
     call val_same
     pop r6
     pop r5
@@ -243,15 +263,15 @@ settle:
     set r0, 1
     st [ctx + CTX_CHANGED], r0
 .gm_upd:
+    as r5, *GCell
     push r5
     push r6
-    mov r0, r5
-    add r0, GC_LAST
+    lea.f r0, r5, GCell.last
     mov r1, r2
     call val_copy
     pop r6
     pop r5
-    ld r5, [r5 + GC_NEXT]
+    get r5, r5, GCell.next
     jmp .gm_list
 .gm_next_b:
     add s4, 1
@@ -269,16 +289,15 @@ settle:
     ld r5, [r0 + 0]                         ; Sym* s
 .sym_list:
     jeq r5, 0, .sym_next_b
-    ld r0, [r5 + SYM_ROUND]
+    as r5, *Sym
+    get r0, r5, Sym.round
     ld r1, [ctx + CTX_ROUND]
     jne r0, r1, .sym_chk_ghost
     ; Decreed this round: compare SYM_VAL vs SYM_OLD
     push r5
     push r6
-    mov r0, r5
-    add r0, SYM_VAL
-    mov r1, r5
-    add r1, SYM_OLD
+    lea.f r0, r5, Sym.val
+    lea.f r1, r5, Sym.old
     call val_same
     pop r6
     pop r5
@@ -287,25 +306,25 @@ settle:
     st [ctx + CTX_CHANGED], r0
     jmp .sym_next
 .sym_chk_ghost:
-    ld r0, [r5 + SYM_GHOST]
+    as r5, *Sym
+    get r0, r5, Sym.ghost
     jeq r0, 0, .sym_next
     ; Ghost register: compare current greg(s) vs SYM_GLAST
     mov r2, r6                              ; default = UNK
-    ld r0, [r5 + SYM_GROUND]
+    get r0, r5, Sym.ground
     ld r1, [ctx + CTX_ROUND]
     jne r0, r1, .sg_cmp
-    ld r0, [r5 + SYM_GFLOW]
+    get r0, r5, Sym.gflow
     ld r1, [ctx + CTX_FLOW]
     jne r0, r1, .sg_cmp
-    mov r2, r5
-    add r2, SYM_GVAL
+    lea.f r2, r5, Sym.gval
 .sg_cmp:
+    as r5, *Sym
     push r2
     push r5
     push r6
     mov r0, r2
-    mov r1, r5
-    add r1, SYM_GLAST
+    lea.f r1, r5, Sym.glast
     call val_same
     pop r6
     pop r5
@@ -314,16 +333,17 @@ settle:
     set r0, 1
     st [ctx + CTX_CHANGED], r0
 .sg_upd:
+    as r5, *Sym
     push r5
     push r6
-    mov r0, r5
-    add r0, SYM_GLAST
+    lea.f r0, r5, Sym.glast
     mov r1, r2
     call val_copy
     pop r6
     pop r5
 .sym_next:
-    ld r5, [r5 + SYM_NEXT]
+    as r5, *Sym
+    get r5, r5, Sym.next
     jmp .sym_list
 .sym_next_b:
     add s4, 1
@@ -359,7 +379,8 @@ settle:
     ld s2, [r0 + 0]
 .tr_sym:
     jeq s2, 0, .tr_nbkt
-    ld r0, [s2 + SYM_ROUND]
+    as s2, *Sym
+    get r0, s2, Sym.round
     jne r0, s1, .tr_nsym
     set r0, TRACE_NAME
     st [ctx + CTX_TRACE_BUF + 0], r0
@@ -367,16 +388,17 @@ settle:
     st [ctx + CTX_TRACE_BUF + 8], r0
     ld r0, [s2 + SYM_VAL + VAL_K]
     st [ctx + CTX_TRACE_BUF + 16], r0
-    ld r0, [s2 + SYM_NAME]
+    get r0, s2, Sym.name
     st [ctx + CTX_TRACE_BUF + 24], r0
-    ld r0, [s2 + SYM_LEN]
+    get r0, s2, Sym.len
     st [ctx + CTX_TRACE_BUF + 32], r0
     mov r0, ctx
     add r0, CTX_TRACE_BUF
     set r1, 40
     dev DEV_TRACE
 .tr_nsym:
-    ld s2, [s2 + SYM_NEXT]
+    as s2, *Sym
+    get s2, s2, Sym.next
     jmp .tr_sym
 .tr_nbkt:
     add s4, 1
