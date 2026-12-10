@@ -319,7 +319,7 @@ Status 0 is success; 1 bad request; 2 build failed (payload: diagnostics); 3 can
 
 ## 11. Trace: always know why
 
-Every decision the engine makes can be seen. Modelled on ycxx's engine trace. **Implemented in the lab.**
+Every decision the engine makes can be seen. Modelled on ycxx's engine trace. **Implemented in `seed/fiat0.c`.**
 
     fiat --trace FILE ...           everything, as JSON Lines
     fiat --why 0x400389 ...         which source line and which chain of rules made this byte
@@ -380,7 +380,7 @@ So that choices can be named, libraries give each encoding its own rule (`jmp.sh
     rule jmp t
     | ...
 
-A line starting `@word` describes the **next** line that is not an annotation: a rule, an arm, a label, a statement. Any number may stack. **Implemented in the lab** (the bootstrap accepts and ignores them), except that arms' annotations do not yet appear in the trace.
+A line starting `@word` describes the **next** line that is not an annotation: a rule, an arm, a label, a statement. Any number may stack. **Implemented in `seed/fiat0.c`** (the self-hosted Lira core validates and skips them), except that arms' annotations do not yet appear in the trace.
 
 **They are inert.** They never affect bytes, rule identity, memo keys or matching. Anything that must affect output is not an annotation. They appear in traces, `--why` and provenance.
 
@@ -408,7 +408,7 @@ Any word is allowed. These have agreed meanings:
 - the output's size and SHA-256;
 - for **every output byte exactly once**: offset, address, and the chain from source line through each rule, with annotations.
 
-So any byte can be followed to the source line, the rule, and the page of the manual it came from. `spikes/observe.py` checks that the ranges cover the output with no gap or overlap. **Implemented in the lab.** Opt-in embedding in the binary as a note section, and DWARF: milestone M5.
+So any byte can be followed to the source line, the rule, and the page of the manual it came from. `spikes/observe.py` checks that the ranges cover the output with no gap or overlap. **Implemented in `seed/fiat0.c`.** Opt-in embedding in the binary as a note section, and DWARF: milestone M5.
 
 ## 14. Disassembly: rules run backwards
 

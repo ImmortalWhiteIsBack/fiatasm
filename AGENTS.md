@@ -5,7 +5,7 @@ Read this file, [`STATUS.md`](STATUS.md), [`DECISIONS.md`](DECISIONS.md) and [`d
 ## Core rules
 
 1. Run `make conform` (inner loop) or `make check` (gate) before changing anything. `make check` must end `ALL GREEN`.
-2. `SPEC.md` is normative. `seed/fiat0.c` (the bootstrap) and `seed/lab.py` (the lab) both implement it. If any two disagree, decide which is wrong, fix all, and add a case to `tests/cases.txt`. Never let an implementation quietly define the language.
+2. `SPEC.md` is normative. `src/fiat-*.fi` (the self-hosted Lira core) and `seed/fiat0.c` (the C99 bootstrap and reference CLI) both implement it. If any two disagree, decide which is wrong, fix all, and add a case to `tests/cases.txt`. Never let an implementation quietly define the language.
 3. A milestone is done when its gate passes, not when its code exists. Do milestones in order unless `PLAN.md` marks them parallel.
 4. See a test fail before trusting it: break the code it guards once.
 5. Byte identity is the main oracle. Every optimisation (memo, resident, threads) must reproduce the cold build exactly. Output never depends on time, hash order, addresses of the assembler's own memory, thread count or build history.

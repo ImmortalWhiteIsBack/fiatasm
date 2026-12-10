@@ -23,3 +23,7 @@ Recurring pitfalls and their recoveries. Read before starting work; add an entry
 - **Lira `div`/`rem` are unsigned and shifts require constant counts.** Fiat's expression `/` and `%` are signed truncating toward zero (with `INT64_MIN / -1` wrapping), and `<<`/`>>` take dynamic counts 0..63.
   - Do: handle signs explicitly around Lira `div`/`rem` and loop 1-bit `shl`/`sar` for variable shift counts.
   - Learned during M1 (`src/expr.fi`).
+
+- **Memoized ratchet floors must be stored relative to the cell, not by absolute cell index.** In `seed/fiat0.c` `--session`, storing `Sym*` (`^<cell>.0`) in a memo entry leaked ratchet floors onto unrelated cells whenever an edit shifted cell indices.
+  - Do: store only the invocation suffix (`.0`, `.0.1`) in memo entries and resolve `^<current_cell><suffix>` on replay; in `--probe`, reset all floors touched during a probe before the next query.
+  - Learned during post-M2 `seed/lab.py` retirement.

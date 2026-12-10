@@ -1,5 +1,5 @@
 """Differential: every Lira op, every register pair, random values, on emulated x86-64 and AArch64 vs a Python model."""
-import sys, random; sys.path.insert(0,'seed'); import lab as fiat0
+import sys, random, subprocess, tempfile, os
 from unicorn import *; from unicorn.x86_const import *; from unicorn.arm64_const import *
 M=2**64-1; rnd=random.Random(7)
 R='r0 r1 r2 r3 r4 r5 r6 s0 s1 s2 s3 s4'.split()
@@ -10,7 +10,7 @@ ops={'add':lambda a,b:a+b,'sub':lambda a,b:a-b,'and':lambda a,b:a&b,'or':lambda 
 cc={'jeq':lambda a,b:a==b,'jne':lambda a,b:a!=b,'jlt':lambda a,b:sg(a)<sg(b),'jge':lambda a,b:sg(a)>=sg(b),'jle':lambda a,b:sg(a)<=sg(b),'jgt':lambda a,b:sg(a)>sg(b),'jb':lambda a,b:a<b,'jae':lambda a,b:a>=b}
 IM=[0,1,-1,127,128,-128,-129,255,4095,4096,-4096,65535,65536,2**31-1,2**31,-2**31,-2**31-1,0x123456789ABCDEF,-2**63]
 val=lambda:rnd.choice([0,1,2,127,128,2**31,2**32-1,2**63,M,rnd.getrandbits(64),rnd.getrandbits(8)])
-cases=[]   # src, regs-in, dest, expected
+cases=[]
 for op,f in ops.items():
     for d in R:
         for s in R:
@@ -32,7 +32,7 @@ for op,f in cc.items():
             if rnd.random()<.3 and b in R and a!=b: v[b]=bv=v[a]
             o=R[(R.index(a)+1)%12]
             if o==b: o=R[(R.index(a)+2)%12]
-            e=dict(v); 
+            e=dict(v)
             if not f(v[a],bv): e[o]=77
             cases.append((f'{op} {a}, {b}, L#\nset {o}, 77\nL#:',v,e))
 DATA=0x900000
@@ -49,21 +49,26 @@ def run(arch):
     reg=X if arch=='x64' else A
     u=Uc(UC_ARCH_X86,UC_MODE_64) if arch=='x64' else Uc(UC_ARCH_ARM64,UC_MODE_ARM)
     u.mem_map(0x400000,0x400000); u.mem_map(DATA,0x20000); u.mem_map(0xA00000,0x10000)
-    src=[f'include "lira-{arch}.fi"','org 0x400000']; ok=[]; skipped={}
-    # try each case alone-cheaply: build all, dropping those that no rule accepts
-    lib=open(f'lib/lira-{arch}.fi').read()
+    lib_abs=os.path.abspath(f'lib/lira-{arch}.fi')
     def asm(idx):
-        t=['include "l.fi"','org 0x400000']
-        for k in idx: t+= [f'C{k}:',cases[k][0].replace('L#',f'L{k}')]
+        t=[f'include "{lib_abs}"','org 0x400000']
+        for k in idx: t+=[f'C{k}:',cases[k][0].replace('L#',f'L{k}')]
         t+=['CE:']
         return '\n'.join(t)
-    idx=list(range(len(cases)))
-    while True:
-        f=fiat0.Fiat(fiat0.MemDevices({'l.fi':lib,f'{arch}.fi':open(f'lib/{arch}.fi').read(),'m.fi':asm(idx)}))
-        try: code=f.build('m.fi'); break
-        except fiat0.FiatError as ex:
+    idx=list(range(len(cases))); skipped={}; names={}
+    with tempfile.TemporaryDirectory() as td:
+        inp, outp, nmp = os.path.join(td,'m.fi'), os.path.join(td,'out'), os.path.join(td,'names')
+        while True:
+            open(inp,'w').write(asm(idx))
+            p=subprocess.run(['build/fiat0','--stats','--names',nmp,inp,outp],capture_output=True,text=True)
+            if p.returncode==0:
+                code=open(outp,'rb').read(); stats=p.stdout.strip()
+                for line in open(nmp):
+                    nm, val_s, *_ = line.split()
+                    names[nm]=int(val_s)
+                break
             src=asm(idx).split('\n'); bad=set()
-            for l in str(ex).split('\n'):
+            for l in p.stderr.strip().split('\n'):
                 n=int(l.split(':')[1])
                 while not src[n-1].startswith('C'): n-=1
                 bad.add(int(src[n-1][1:-1]))
@@ -71,14 +76,13 @@ def run(arch):
             idx=[i for i in idx if i not in bad]
     u.mem_write(0x400000,code); fails=[]
     for j,k in enumerate(idx):
-        nm,v,e=cases[k]; a=f.cur[f'C{k}'][0]; z=f.cur[f'C{idx[j+1]}'][0] if j+1<len(idx) else f.cur['CE'][0]
+        nm,v,e=cases[k]; a=names[f'C{k}']; z=names[f'C{idx[j+1]}'] if j+1<len(idx) else names['CE']
         for r in R: u.reg_write(reg[r],v[r])
         u.reg_write(UC_X86_REG_RSP if arch=='x64' else UC_ARM64_REG_SP,0xA08000)
         try: u.emu_start(a,z,count=60); g={r:u.reg_read(reg[r]) for r in R}; sp=u.reg_read(UC_X86_REG_RSP if arch=='x64' else UC_ARM64_REG_SP)
         except UcError as x: fails.append((nm,str(x))); continue
         if g!=e or sp!=0xA08000: fails.append((nm,{r:(hex(g[r]),hex(e[r])) for r in R if g[r]!=e[r]}))
-    print(arch,'run',len(idx),'fail',len(fails),'unassemblable',len(skipped),list(skipped)[:6],f.stats)
+    print(arch,'run',len(idx),'fail',len(fails),'unassemblable',len(skipped),list(skipped)[:6],stats)
     for x in fails[:12]: print('  ',x)
     return fails
-import sys as _s
-r=run('x64')+run('a64'); _s.exit(bool(r))
+r=run('x64')+run('a64'); sys.exit(bool(r))

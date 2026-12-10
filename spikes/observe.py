@@ -1,6 +1,6 @@
 """S6: tracing, annotations and provenance change no byte; tuning changes bytes, not behaviour."""
 import subprocess, sys, json, hashlib
-F = ['python3', 'seed/lab.py']; bad = 0
+F = ['build/fiat0']; bad = 0
 def fiat(*o, src='spikes/lexer-x64.fi', out='build/obs', ok=True):
     p = subprocess.run(F + [*o, src, out], capture_output=True, text=True)
     if ok and p.returncode: print(p.stderr); sys.exit(1)
@@ -21,8 +21,8 @@ for a in ('x64', 'a64'):
 base = fiat('--trace', 'build/t.jsonl')[1]; want = run()
 def over(text):
     open('build/x.fi', 'w').write(text); p, d = fiat('--with', 'build/x.fi', '--coverage')
-    subprocess.run(['build/fiat0', '--with', 'build/x.fi', 'spikes/lexer-x64.fi', 'build/obs2'], check=True)
-    if open('build/obs2', 'rb').read() != d: check('C and lab agree on the overlay', False)
+    subprocess.run(['build/fiat-x64', '--with', 'build/x.fi', 'spikes/lexer-x64.fi', 'build/obs2'], check=True)
+    if open('build/obs2', 'rb').read() != d: check('C and self-hosted Lira agree on the overlay', False)
     return p.stdout.strip(), d
 c, d = over('rule jmp t => jmp.near t\n'); check('overlay, long jumps: bigger, same behaviour', len(d) > len(base) and run() == want, f'{len(base)} -> {len(d)}; {c}')
 c, d = over('rule jmp t\n| ($ >= lex) & ($ < classes) => jmp.near t\nend\n'); check('overlay for one region', run() == want, f'{len(d)}; {c}')

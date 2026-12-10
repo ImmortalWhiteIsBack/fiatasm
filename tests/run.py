@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""usage: tests/run.py CMD...   e.g. tests/run.py build/fiat0  |  tests/run.py python3 seed/lab.py  |  tests/run.py ./fiat  |  tests/run.py qemu-aarch64-static ./fiat-a64
+"""usage: tests/run.py CMD...   e.g. tests/run.py build/fiat0  |  tests/run.py build/fiat-x64  |  tests/run.py qemu-aarch64-static build/fiat-a64
 CMD IN OUT must write the image to OUT and exit 0, or exit nonzero with diagnostics on stderr."""
 import sys, subprocess, tempfile, os
-here = os.path.dirname(os.path.abspath(__file__)); cmd = sys.argv[1:] or ['python3', here + '/../seed/lab.py']
+here = os.path.dirname(os.path.abspath(__file__)); cmd = sys.argv[1:] or [here + '/../build/fiat0']
 text = [l for l in open(here + '/cases.txt').read().split('\n') if not l.startswith('# ')]
 bad = n = 0
 for block in '\n'.join(text).split('\n=== ')[0:]:

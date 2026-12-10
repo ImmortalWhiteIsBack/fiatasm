@@ -15,7 +15,6 @@ check: fiat0 conform fiat selfhost cross lux blocks lexer memcheck lexdump block
 	@echo ALL GREEN
 conform: fiat0
 	python3 tests/run.py $(F)
-	python3 tests/run.py python3 seed/lab.py
 fiat: build/fiat-x64 build/fiat-a64
 	python3 tests/run.py build/fiat-x64
 	python3 tests/run.py $(QA) build/fiat-a64
@@ -62,9 +61,8 @@ wasm: build/fiat0
 	$(F) spikes/wasm.fi build/sum.wasm
 	node -e 'const m=require("fs").readFileSync("build/sum.wasm");WebAssembly.instantiate(m).then(x=>process.exit(x.instance.exports.sum(100)==5050?0:1))'
 twins: build/fiat0-san build/fiat-x64
-	ASAN_OPTIONS=detect_leaks=0 python3 spikes/twins.py build/fiat0-san 400
-	python3 spikes/twins.py build/fiat-x64 400
-settle semantics observe translate reverse: build/fiat0
+	ASAN_OPTIONS=detect_leaks=0 python3 spikes/twins.py build/fiat0-san 600 1 build/fiat-x64
+settle semantics observe translate reverse: build/fiat0 build/fiat-x64
 	python3 spikes/$@.py
 clean:
 	rm -rf build

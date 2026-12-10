@@ -12,18 +12,19 @@ Fiat's core knows bytes, names, rules and guards. It knows no CPU and no file fo
 
 All three layers run inside Fiat. There is no external assembler or linker. To build it: `make fiat0`, which needs only a C compiler.
 
-`python3 seed/lab.py --listing IN OUT` prints every layer; `--why 0x400389` explains any byte, line or name; `--provenance FILE` follows every output byte to its source and the manual page behind it.
+`build/fiat0 --listing IN OUT` prints every layer; `--why 0x400389` explains any byte, line or name; `--provenance FILE` follows every output byte to its source and the manual page behind it.
 
-Read in this order: `AGENTS.md`, `SPEC.md`, `PLAN.md`, then `GROWTH.md` when PLAN reaches M3. Run `make check` first.
+Read in this order: `AGENTS.md`, `STATUS.md`, `SPEC.md`, `PLAN.md`, then `GROWTH.md` when PLAN reaches M3. Run `make check` first.
 
 | Path | What |
 |---|---|
 | `SPEC.md` | The language, Lira, the devices, the library, the resident engine |
+| `STATUS.md` | Single source of truth for what is true of the codebase right now |
 | `PLAN.md` | What exists, what is proven, milestones with gates, open decisions |
 | `GROWTH.md` | Beyond the plan: more CPUs, WebAssembly, GPUs, depth |
 | `AGENTS.md` | Working rules |
-| `seed/fiat0.c` | **The bootstrap.** One C file implementing SPEC 1–6; blueprint for `src/fiat.fi` |
-| `seed/lab.py` | The lab: a second implementation, with tracing, `--why`, provenance. Never needed to build |
+| `src/` | **Self-hosted Fiat core in portable Lira** (`fiat-x64.fi`, `fiat-a64.fi`) |
+| `seed/fiat0.c` | **The C99 bootstrap & reference CLI.** Implements SPEC 1–6, 11–13 (`--trace`, `--why`, `--listing`, `--provenance`, `--coverage`, `--probe`, `--session`) |
 | `lib/x64.fi` `lib/a64.fi` | Native instruction subsets |
 | `lib/lira-x64.fi` `lib/lira-a64.fi` | Lira lowered to native |
 | `lib/dev.fi` `lib/linux.fi` `lib/elf.fi` `lib/std.fi` | Device slots, Linux startup, static ELF, helpers |

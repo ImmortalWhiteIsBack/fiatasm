@@ -7,11 +7,11 @@ Single source of truth for what is true of the codebase right now. Update this f
 | Milestone | Status | Evidence |
 |---|---|---|
 | M0. Intake | **done** | `make check` ends `ALL GREEN`; CI workflow in `.github/workflows/ci.yml` |
-| M1. Core in Lira (`src/`) | **done** | `src/{state,mem,lex,block,name,expr,match,exec,settle,main,fiat-x64,fiat-a64}.fi`; 93/93 conformance pass on x64 and a64; 30,000+ differential fuzz programs vs `seed/lab.py` with 0 differences |
-| M2. Self-hosting (`A = B = C`) | **done** | `stage0(src/fiat-x64.fi)` = `A` = `B` = `C` byte-for-byte (`make selfhost`); 26,904 bytes (<= 32 KB budget) |
-| M3. Both CPUs (`{x64, a64}` × `{x64, a64}`) | **done (qemu)** | All four cross-build routes `{x64, a64} × {x64, a64}` byte-identical (`make cross`); 93/93 conformance pass on both CPUs; real AArch64 hardware run still pending |
-| Post-M2. Fold `lab.py` into `fiat0.c` | **next** | Fold `--trace`, `--why`, `--listing`, `--provenance`, `--coverage`, `--stats`, `@` annotations into `seed/fiat0.c` and retire `seed/lab.py` |
-| M4. Real instruction sets | pending | Parallel after M3 |
+| M1. Core in Lira (`src/`) | **done** | `src/{state,mem,lex,block,name,expr,match,exec,settle,main,fiat-x64,fiat-a64}.fi`; 94/94 conformance pass on x64 and a64; 30,000+ differential fuzz programs with 0 differences |
+| M2. Self-hosting (`A = B = C`) | **done** | `stage0(src/fiat-x64.fi)` = `A` = `B` = `C` byte-for-byte (`make selfhost`); 26,912 bytes (<= 32 KB budget) |
+| M3. Both CPUs (`{x64, a64}` × `{x64, a64}`) | **done (qemu)** | All four cross-build routes `{x64, a64} × {x64, a64}` byte-identical (`make cross`); 94/94 conformance pass on both CPUs; real AArch64 hardware run still pending |
+| Post-M2. Fold `lab.py` into `fiat0.c` | **done** | `--trace`, `--why`, `--listing`, `--provenance`, `--coverage`, `--stats`, `@` annotations, `--names`, `--probe`, and `--session` cell memo folded into `seed/fiat0.c`; `seed/lab.py` retired |
+| M4. Real instruction sets | **next** | Parallel after M3 |
 | M5. Formats (ELF segments/reloc, Mach-O, DWARF) | pending | Parallel after M3 |
 | M6a. Overlays & search | pending | Parallel after M3 |
 | M6b. Translation & disassembly | pending | Parallel after M3 |
@@ -21,9 +21,9 @@ Single source of truth for what is true of the codebase right now. Update this f
 
 ## Implementations
 
-- **`src/fiat-x64.fi` & `src/fiat-a64.fi`** (self-hosted core, portable Lira): implements `SPEC.md` §§1–6 and `--with`. 93/93 conformance tests pass on x86-64 and AArch64; self-hosts `A = B = C` at 26,904 bytes (x64) / 26,896 bytes (a64); all 4 cross-build routes byte-identical.
-- **`seed/fiat0.c`** (stage 0 bootstrap, C99): implements `SPEC.md` §§1–6 and `--with`. 93/93 conformance tests pass; ASan/UBSan + `spikes/twins.py` clean. Next: fold `seed/lab.py` observability features into `seed/fiat0.c`.
-- **`seed/lab.py`** (lab, Python 3): independent implementation of `SPEC.md` §§1–6, 11–13. Scheduled for retirement once its observability features land in `seed/fiat0.c`.
+- **`src/fiat-x64.fi` & `src/fiat-a64.fi`** (self-hosted core, portable Lira): implements `SPEC.md` §§1–6 and `--with`. 94/94 conformance tests pass on x86-64 and AArch64; self-hosts `A = B = C` at 26,912 bytes (x64) / 26,904 bytes (a64); all 4 cross-build routes byte-identical.
+- **`seed/fiat0.c`** (stage 0 bootstrap & reference CLI, C99): implements `SPEC.md` §§1–6, 10.1 (`--session` memo), 11–13 (`--trace`, `--why`, `--listing`, `--provenance`, `--coverage`, `--stats`, `--with`, `--names`, `--probe`). 94/94 conformance tests pass; ASan/UBSan + `spikes/twins.py` (vs `build/fiat-x64`) clean.
+- `seed/lab.py` has been retired; `seed/fiat0.c` and `src/fiat-*.fi` are the two independent implementations.
 
 ## Libraries
 
