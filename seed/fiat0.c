@@ -543,9 +543,11 @@ typedef struct MemoEntry {
   GDep *gwrites; int ngwrites;
   int flow_inc;
   char *errs; size_t nerrs;
+  int last_used;
   struct MemoEntry *next;
 } MemoEntry;
 static MemoEntry *memo_tab[1 << 14];
+static int memo_build_id = 0, memo_max_age = 32, memo_count = 0;
 
 /* Current cell's live dependency buffers (when memo_on) */
 static SymDep *c_reads; static int c_nreads, c_cap_reads;
@@ -1125,9 +1127,38 @@ static void memo_replay(MemoEntry *e) {
   if (e->has_org) { org = e->org; has_org = 1; }
   if (e->nerrs) put(&errs, e->errs, e->nerrs);
 }
+static void memo_free_entry(MemoEntry *e) {
+  free(e->reads); free(e->greads); free(e->lreads); free(e->rdeps);
+  free(e->data); free(e->defs); free(e->floors); free(e->gwrites); free(e->errs);
+  free(e);
+}
+static void memo_evict(int max_age) {
+  if (max_age < 0) return;
+  for (int i = 0; i < 1 << 14; i++) {
+    MemoEntry **pp = &memo_tab[i];
+    while (*pp) {
+      MemoEntry *e = *pp;
+      if (memo_build_id - e->last_used > max_age) {
+        *pp = e->next;
+        memo_free_entry(e);
+        memo_count--;
+      } else {
+        pp = &e->next;
+      }
+    }
+  }
+}
+static void memo_clear_all(void) {
+  for (int i = 0; i < 1 << 14; i++) {
+    MemoEntry *e = memo_tab[i];
+    while (e) { MemoEntry *nx = e->next; memo_free_entry(e); e = nx; }
+    memo_tab[i] = 0;
+  }
+  memo_count = 0;
+}
 static void memo_save(u64 key, size_t out0, size_t err0) {
   MemoEntry *e = calloc(1, sizeof *e);
-  e->key = key; e->abspos_used = c_abspos; e->abspos = cell_pos0;
+  e->key = key; e->abspos_used = c_abspos; e->abspos = cell_pos0; e->last_used = memo_build_id;
   if (c_nreads) { e->reads = malloc(sizeof(SymDep) * (size_t)c_nreads); memcpy(e->reads, c_reads, sizeof(SymDep) * (size_t)c_nreads); e->nreads = c_nreads; }
   if (c_ngreads) { e->greads = malloc(sizeof(GDep) * (size_t)c_ngreads); memcpy(e->greads, c_greads, sizeof(GDep) * (size_t)c_ngreads); e->ngreads = c_ngreads; }
   if (c_nlreads) { e->lreads = malloc(sizeof(GDep) * (size_t)c_nlreads); memcpy(e->lreads, c_lreads, sizeof(GDep) * (size_t)c_nlreads); e->nlreads = c_nlreads; }
@@ -1143,6 +1174,7 @@ static void memo_save(u64 key, size_t out0, size_t err0) {
   if (e->nerrs) { e->errs = malloc(e->nerrs); memcpy(e->errs, errs.d + err0, e->nerrs); }
   MemoEntry **b = &memo_tab[key & ((1 << 14) - 1)];
   e->next = *b; *b = e;
+  memo_count++;
 }
 
 /* ---------------------------------------------------------------- settle driver */
@@ -1192,6 +1224,7 @@ static void settle_nodes(Nodes top) {
         for (MemoEntry *e = memo_tab[key & ((1 << 14) - 1)]; e; e = e->next)
           if (e->key == key && memo_valid(e)) { hit_e = e; break; }
         if (hit_e) {
+          hit_e->last_used = memo_build_id;
           memo_replay(hit_e); total_reused++;
           if (has_org) pos = org;
           i++; continue;
@@ -1839,14 +1872,21 @@ static int run_session(void) {
       /* Invalidate cached file() symbol if present */
       Sym *fs = sy(path); fs->loaded = 0;
     } else if (!strcmp(line, "RESET")) {
-      for (int i = 0; i < 1 << 14; i++) memo_tab[i] = 0;
+      memo_clear_all();
+    } else if (!strncmp(line, "MAXAGE ", 7)) {
+      memo_max_age = atoi(line + 7);
+    } else if (!strcmp(line, "MEMO_COUNT")) {
+      printf("MEMO %d\n", memo_count);
+      fflush(stdout);
     } else if (!strncmp(line, "BUILD ", 6)) {
       const char *root = line + 6;
+      memo_build_id++;
       session_die = 0; session_err[0] = 0; nL = 0;
       Nodes top = {0};
       load(root, 0);
       if (!session_die) parse(&top, 0, 0);
       if (!session_die) settle_nodes(top);
+      memo_evict(memo_max_age);
       if (session_die) {
         printf("ERR %d %d %d %d %zu\n", round_, total_cells, total_executed, total_reused, strlen(session_err));
         fwrite(session_err, 1, strlen(session_err), stdout);

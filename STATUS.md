@@ -16,14 +16,14 @@ Single source of truth for what is true of the codebase right now. Update this f
 | M6a. Overlays & search | **done** | `--with` byte-identical across `fiat0`, `fiat-x64`, `fiat-a64`; `tools/search.py` finds planted improvements with `@for`/`@tested` and rejects broken/worse candidates (`spikes/search_check.py`) |
 | M6b. Translation & disassembly | **done** | `lib/x64-on-a64.fi` expanded (32/16/8-bit ops, unsigned/signed branches, `test`/bit ops, `push`/`pop`/`call`/`ret`, strict flag refusals), `docs/TRANSLATE.md` design note, 10,000 random inputs with 0 diffs (`spikes/translate.py`), `tools/dis.py` round-trip verified (`spikes/isa_diff.py`, `spikes/reverse.py`) |
 | M6. Library (`libfiat`) | **done** | `src/libfiat-{x64,a64}.fi` (position-independent Lira blobs) + `src/libfiat.c` (`include/fiat.h`, `DEV_DIR`, `DEV_TRACE`); `spikes/libfiat_test.c` builds `src/fiat-x64.fi` purely from memory (byte-identical to `build/fiat-x64`), runs 10,000 builds with ~8 KiB RSS delta, and passes on x86-64 and AArch64 |
-| M7. Resident engine & live trace | **next** | Unblocked by M6 (`#9`) |
-| M8. Network (`use`, `fiatd`) | pending | Blocked on M7 (`#10`) |
+| M7. Resident engine & live trace | **done** | SPEC §10.1 cell memo + LRU eviction (`seed/fiat0.c --session`), 1-line edit to `src/fiat-x64.fi` executes 1/6508 cells (0.015% < 1%), 2,000+ edits across rules/shapes/classes/includes/locals with 0 diffs, live trace host `tools/trace.py` (`tree`, `hist`, `watch`), verified by `spikes/m7_check.py` |
+| M8. Network (`use`, `fiatd`) | **next** | Unblocked by M7 (`#10`) |
 
 ## Implementations
 
 - **`src/fiat-x64.fi` & `src/fiat-a64.fi`** (self-hosted core, portable Lira): implements `SPEC.md` §§1–6, `--with`, and `DEV_TRACE` (slot 8). 94/94 conformance tests pass on x86-64 and AArch64; self-hosts `A = B = C` at 27,312 bytes (x64) / 27,272 bytes (a64); all 4 cross-build routes byte-identical.
 - **`build/libfiat.a` (`src/libfiat.c` + `src/libfiat-{x64,a64}.fi`)** (embeddable C library): implements `include/fiat.h` (`SPEC.md` §§8–9) over the position-independent Lira blob with zero syscalls, virtual overlays, `DEV_DIR`, `DEV_TRACE`, `longjmp` error recovery, and per-build memory reclamation.
-- **`seed/fiat0.c`** (stage 0 bootstrap & reference CLI, C99): implements `SPEC.md` §§1–6, 10.1 (`--session` memo), 11–13 (`--trace`, `--why`, `--listing`, `--provenance`, `--provenance-note`, `--dwarf`, `--coverage`, `--stats`, `--with`, `--names`, `--probe`). 94/94 conformance tests pass; ASan/UBSan + `spikes/twins.py` (vs `build/fiat-x64`) clean.
+- **`seed/fiat0.c`** (stage 0 bootstrap & reference CLI, C99): implements `SPEC.md` §§1–6, 10.1 (`--session` memo + LRU eviction), 11–13 (`--trace`, `--why`, `--listing`, `--provenance`, `--provenance-note`, `--dwarf`, `--coverage`, `--stats`, `--with`, `--names`, `--probe`). 94/94 conformance tests pass; ASan/UBSan + `spikes/twins.py` (vs `build/fiat-x64`) clean.
 - `seed/lab.py` has been retired; `seed/fiat0.c` and `src/fiat-*.fi` are the two independent implementations.
 
 ## Libraries
@@ -34,10 +34,10 @@ Single source of truth for what is true of the codebase right now. Update this f
 - `lib/dev.fi`, `lib/linux.fi`, `lib/std.fi`: Linux startup and device slots 0–8.
 - `lib/elf.fi`, `lib/elf-seg.fi`, `lib/elf-obj.fi`: minimal single-segment static ELF64 (`lib/elf.fi`, used by the <= 32 KB self-hosted binary), multi-segment W^X static ELF64 with R/RX/RW `PT_LOAD` + real `.bss` + section headers (`lib/elf-seg.fi`), and relocatable `ET_REL` `.o` objects using ghost memory tables (`lib/elf-obj.fi`).
 - `lib/wasm.fi`: WebAssembly seed (`spikes/wasm.fi` runs in Node), documented with `@from` and `@says`.
-- `lib/x64-on-a64.fi`: x86-64-to-AArch64 translation sketch with ghost flags (`spikes/translate.py`).
+- `lib/x64-on-a64.fi`: x86-64-to-AArch64 static translation with ghost flags, 32/16/8-bit ops, and stack/call conventions (`spikes/translate.py`, 10,000 random inputs).
 
 ## Known limitations & deferred follow-ups
 
 - AArch64 execution is verified under `qemu-aarch64-static` only; real AArch64 Linux hardware verification (`#1`) is still pending.
-- Full per-cell incremental memo inside Lira (`M7`, `#9`) is next; `fiat_stats` currently reports `reused 0` in `libfiat` (while `seed/fiat0.c --session` implements SPEC §10.1 cell memo).
+- Moving full observability & incremental memo into self-hosted Fiat (`src/`) and shrinking `seed/fiat0.c` back to a ~600-line pure bootstrap is tracked in `#22`.
 - Mach-O (`#5`, `status:needs-decision`) remains queued under M5 pending owner decision.

@@ -11,7 +11,7 @@ build/fiat0: seed/fiat0.c
 build/fiat0-san: seed/fiat0.c
 	$(CC) -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@ $<
 smoke: lux                              # needs no Python
-check: fiat0 lint conform fiat selfhost cross isa elfcheck libfiat search lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse
+check: fiat0 lint conform fiat selfhost cross isa elfcheck libfiat search m7 lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse
 	@echo ALL GREEN
 conform: fiat0
 	python3 tests/run.py $(F)
@@ -89,9 +89,11 @@ libfiat: build/libfiat.a build/fiat-x64 build/libfiat_blob_a64.h
 	$(QA) build/libfiat_test-a64 200 build/fiat-x64
 search: build/fiat0 build/fiat-x64 build/fiat-a64
 	python3 spikes/search_check.py
+m7: build/fiat0
+	python3 spikes/m7_check.py
 clean:
 	rm -rf build
 build/memcheck-x64 build/memcheck-a64: src/*.fi spikes/memcheck.fi
 build/lexdump-x64 build/lexdump-a64: src/*.fi spikes/lexdump.fi
 build/blockdump-x64 build/blockdump-a64: src/*.fi spikes/blockdump.fi
-.PHONY: fiat0 smoke check lint isa elfcheck libfiat search conform fiat selfhost cross lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse clean
+.PHONY: fiat0 smoke check lint isa elfcheck libfiat search m7 conform fiat selfhost cross lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse clean
