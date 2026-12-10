@@ -1,0 +1,271 @@
+{
+  "schema_version": 2,
+  "isa": "air",
+  "name": "Apple Metal AIR 2.5 Compute",
+  "status": "implemented",
+  "kind": "target",
+  "library": "lib/air.fi",
+  "lira_library": null,
+  "internal_prefixes": [
+    "air.bc.",
+    "air.md.",
+    "air.module.",
+    "air.type."
+  ],
+  "internal_rules": [
+    "air.address",
+    "air.binary",
+    "air.in.body",
+    "air.metadata",
+    "air.require",
+    "air.ssa",
+    "air.types"
+  ],
+  "pseudo_rules": [
+    "air.kernel",
+    "air.buffer",
+    "air.const.i32",
+    "air.const.f32"
+  ],
+  "mnemonic_aliases": {
+    "air.add": [
+      "add"
+    ],
+    "air.sub": [
+      "sub"
+    ],
+    "air.mul": [
+      "mul"
+    ],
+    "air.udiv": [
+      "udiv"
+    ],
+    "air.sdiv": [
+      "sdiv"
+    ],
+    "air.urem": [
+      "urem"
+    ],
+    "air.srem": [
+      "srem"
+    ],
+    "air.shl": [
+      "shl"
+    ],
+    "air.lshr": [
+      "lshr"
+    ],
+    "air.ashr": [
+      "ashr"
+    ],
+    "air.and": [
+      "and"
+    ],
+    "air.or": [
+      "or"
+    ],
+    "air.xor": [
+      "xor"
+    ],
+    "air.fadd": [
+      "fadd"
+    ],
+    "air.fsub": [
+      "fsub"
+    ],
+    "air.fmul": [
+      "fmul"
+    ],
+    "air.fdiv": [
+      "fdiv"
+    ],
+    "air.frem": [
+      "frem"
+    ],
+    "air.load": [
+      "load"
+    ],
+    "air.store": [
+      "store"
+    ],
+    "air.ret": [
+      "ret"
+    ]
+  },
+  "spec_source": {
+    "extractor": "tools/extract_isa_spec.py air",
+    "upstream": "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-13.0.1/llvm/docs/LangRef.rst",
+    "revision": "llvmorg-13.0.1",
+    "notes": "LLVM IR is the coverage catalog. Apple tools validate AIR-specific metadata and compatibility."
+  },
+  "oracle": {
+    "tool": "LLVM 18 llvm-as / llvm-dis / llvm-diff on Ubuntu; Apple Metal compiler, validator and GPU on macOS",
+    "spike": "spikes/air_check.py",
+    "dis_roundtrip": false,
+    "semantics_spike": null,
+    "smt_prover": null
+  },
+  "manuals": [
+    {
+      "id": "llvm-langref",
+      "title": "LLVM Language Reference Manual",
+      "revision": "LLVM 13.0.1",
+      "url": "https://releases.llvm.org/13.0.1/docs/LangRef.html"
+    },
+    {
+      "id": "llvm-bitcode",
+      "title": "LLVM Bitcode File Format",
+      "revision": "LLVM 18.1.8",
+      "url": "https://releases.llvm.org/18.1.8/docs/BitCodeFormat.html"
+    },
+    {
+      "id": "metal-msl",
+      "title": "Metal Shading Language Specification",
+      "revision": "2026-06-04",
+      "url": "https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf"
+    }
+  ],
+  "register_classes": {
+    "implemented": {},
+    "missing": []
+  },
+  "families": [
+    {
+      "id": "terminator-instructions",
+      "name": "Terminator Instructions",
+      "extension": "LLVM IR",
+      "manual_ref": "llvm-langref: Terminator Instructions",
+      "instructions": [
+        "br",
+        "callbr",
+        "catchret",
+        "catchswitch",
+        "cleanupret",
+        "indirectbr",
+        "invoke",
+        "resume",
+        "ret",
+        "switch",
+        "unreachable"
+      ]
+    },
+    {
+      "id": "unary-operations",
+      "name": "Unary Operations",
+      "extension": "LLVM IR",
+      "manual_ref": "llvm-langref: Unary Operations",
+      "instructions": [
+        "fneg"
+      ]
+    },
+    {
+      "id": "binary-operations",
+      "name": "Binary Operations",
+      "extension": "LLVM IR",
+      "manual_ref": "llvm-langref: Binary Operations",
+      "instructions": [
+        "add",
+        "fadd",
+        "fdiv",
+        "fmul",
+        "frem",
+        "fsub",
+        "mul",
+        "sdiv",
+        "srem",
+        "sub",
+        "udiv",
+        "urem"
+      ]
+    },
+    {
+      "id": "bitwise-binary-operations",
+      "name": "Bitwise Binary Operations",
+      "extension": "LLVM IR",
+      "manual_ref": "llvm-langref: Bitwise Binary Operations",
+      "instructions": [
+        "and",
+        "ashr",
+        "lshr",
+        "or",
+        "shl",
+        "xor"
+      ]
+    },
+    {
+      "id": "vector-operations",
+      "name": "Vector Operations",
+      "extension": "LLVM IR",
+      "manual_ref": "llvm-langref: Vector Operations",
+      "instructions": [
+        "extractelement",
+        "insertelement",
+        "shufflevector"
+      ]
+    },
+    {
+      "id": "aggregate-operations",
+      "name": "Aggregate Operations",
+      "extension": "LLVM IR",
+      "manual_ref": "llvm-langref: Aggregate Operations",
+      "instructions": [
+        "extractvalue",
+        "insertvalue"
+      ]
+    },
+    {
+      "id": "memory-access-and-addressing-operations",
+      "name": "Memory Access and Addressing Operations",
+      "extension": "LLVM IR",
+      "manual_ref": "llvm-langref: Memory Access and Addressing Operations",
+      "instructions": [
+        "alloca",
+        "atomicrmw",
+        "cmpxchg",
+        "fence",
+        "getelementptr",
+        "load",
+        "store"
+      ]
+    },
+    {
+      "id": "conversion-operations",
+      "name": "Conversion Operations",
+      "extension": "LLVM IR",
+      "manual_ref": "llvm-langref: Conversion Operations",
+      "instructions": [
+        "addrspacecast",
+        "bitcast",
+        "fpext",
+        "fptosi",
+        "fptoui",
+        "fptrunc",
+        "inttoptr",
+        "ptrtoint",
+        "sext",
+        "sitofp",
+        "trunc",
+        "uitofp",
+        "zext"
+      ]
+    },
+    {
+      "id": "other-operations",
+      "name": "Other Operations",
+      "extension": "LLVM IR",
+      "manual_ref": "llvm-langref: Other Operations",
+      "instructions": [
+        "call",
+        "catchpad",
+        "cleanuppad",
+        "fcmp",
+        "freeze",
+        "icmp",
+        "landingpad",
+        "phi",
+        "select",
+        "va_arg"
+      ]
+    }
+  ]
+}

@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import lint  # noqa: E402
 
 RULE_LINE_RE = re.compile(r'^\s*rule\s+([A-Za-z0-9_.]+)(.*)$')
+SHAPE_HEAD_RE = re.compile(r'^([A-Za-z0-9_.]+)(?=\s|;|$)(.*)$')
 LET_CLASS_RE = re.compile(r'^\s*let\s+([A-Za-z0-9_.]+)\s*:\s*([A-Za-z0-9_.]+)\s*=')
 AT_FROM_RE = re.compile(r'^\s*@from\s+"([^"]+)"')
 VALID_KINDS = {'host', 'target'}
@@ -34,8 +35,21 @@ def parse_fi(path):
     rule_forms = {}
     reg_classes = {}
     froms = []
+    first_pattern = False
     for line in text.splitlines():
-        m = RULE_LINE_RE.match(line)
+        source = line.split(';', 1)[0].strip()
+        if not source:
+            continue
+        if first_pattern:
+            first_pattern = False
+            m = SHAPE_HEAD_RE.match(source)
+            if not m or m.group(2).lstrip().startswith(':'):
+                continue
+        elif source == 'rule':
+            first_pattern = True
+            continue
+        else:
+            m = RULE_LINE_RE.match(line)
         if m:
             head = m.group(1)
             rest = m.group(2)

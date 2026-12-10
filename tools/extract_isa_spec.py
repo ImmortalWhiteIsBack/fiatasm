@@ -16,6 +16,7 @@ Sources (all official vendor / standards-body specifications, never third-party 
   - ebpf:   IETF RFC 9669 (`rfc9669.txt`)
   - spirv:  Khronos Group `SPIRV-Headers` (`spirv.core.grammar.json`)
   - tileir: NVIDIA `cuda-tile` (`BytecodeOpcodes.td`)
+  - air:    LLVM Language Reference Manual 13.0.1 (typed-pointer LLVM IR)
 """
 import argparse
 import io
@@ -829,6 +830,89 @@ def extract_tileir():
     }
 
 
+def extract_air():
+    revision = 'llvmorg-13.0.1'
+    url = f'https://raw.githubusercontent.com/llvm/llvm-project/{revision}/llvm/docs/LangRef.rst'
+    text = fetch_text(url)
+    _, marker, reference = text.partition('\nInstruction Reference\n')
+    reference, end_marker, _ = reference.partition('\nIntrinsic Functions\n')
+    if not marker or not end_marker:
+        raise ValueError('LLVM Language Reference instruction section is incomplete')
+
+    sections = re.split(r'^([A-Z][^\n]+)\n-+\n', reference, flags=re.M)
+    instructions = re.compile(r"^'``([a-z][a-z0-9_]*)(?: \.\. to)?``' Instruction\n\^+$", re.M)
+    families = []
+    for name, body in zip(sections[1::2], sections[2::2]):
+        families.append({
+            'id': name.lower().replace(' ', '-'),
+            'name': name,
+            'extension': 'LLVM IR',
+            'manual_ref': f'llvm-langref: {name}',
+            'instructions': sorted(instructions.findall(body)),
+        })
+
+    supported = (
+        'add', 'sub', 'mul', 'udiv', 'sdiv', 'urem', 'srem',
+        'shl', 'lshr', 'ashr', 'and', 'or', 'xor',
+        'fadd', 'fsub', 'fmul', 'fdiv', 'frem', 'load', 'store', 'ret',
+    )
+    catalog = {mnemonic for family in families for mnemonic in family['instructions']}
+    if len(catalog) != 65 or not set(supported) <= catalog:
+        raise ValueError('unexpected LLVM 13.0.1 instruction catalog')
+
+    return {
+        'schema_version': 2,
+        'isa': 'air',
+        'name': 'Apple Metal AIR 2.5 Compute',
+        'status': 'implemented',
+        'kind': 'target',
+        'library': 'lib/air.fi',
+        'lira_library': None,
+        'internal_prefixes': ['air.bc.', 'air.md.', 'air.module.', 'air.type.'],
+        'internal_rules': [
+            'air.address', 'air.binary', 'air.in.body', 'air.metadata',
+            'air.require', 'air.ssa', 'air.types',
+        ],
+        'pseudo_rules': ['air.kernel', 'air.buffer', 'air.const.i32', 'air.const.f32'],
+        'mnemonic_aliases': {f'air.{name}': [name] for name in supported},
+        'spec_source': {
+            'extractor': 'tools/extract_isa_spec.py air',
+            'upstream': url,
+            'revision': revision,
+            'notes': 'LLVM IR is the coverage catalog. Apple tools validate AIR-specific metadata and compatibility.',
+        },
+        'oracle': {
+            'tool': 'LLVM 18 llvm-as / llvm-dis / llvm-diff on Ubuntu; Apple Metal compiler, validator and GPU on macOS',
+            'spike': 'spikes/air_check.py',
+            'dis_roundtrip': False,
+            'semantics_spike': None,
+            'smt_prover': None,
+        },
+        'manuals': [
+            {
+                'id': 'llvm-langref',
+                'title': 'LLVM Language Reference Manual',
+                'revision': 'LLVM 13.0.1',
+                'url': 'https://releases.llvm.org/13.0.1/docs/LangRef.html',
+            },
+            {
+                'id': 'llvm-bitcode',
+                'title': 'LLVM Bitcode File Format',
+                'revision': 'LLVM 18.1.8',
+                'url': 'https://releases.llvm.org/18.1.8/docs/BitCodeFormat.html',
+            },
+            {
+                'id': 'metal-msl',
+                'title': 'Metal Shading Language Specification',
+                'revision': '2026-06-04',
+                'url': 'https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf',
+            },
+        ],
+        'register_classes': {'implemented': {}, 'missing': []},
+        'families': families,
+    }
+
+
 EXTRACTORS = {
     'rv64': extract_rv64,
     'x64': extract_x64,
@@ -837,6 +921,7 @@ EXTRACTORS = {
     'ebpf': extract_ebpf,
     'spirv': extract_spirv,
     'tileir': extract_tileir,
+    'air': extract_air,
 }
 
 

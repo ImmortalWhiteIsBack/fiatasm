@@ -3,6 +3,7 @@
 Newest first. Date, what, why, what would change it.
 
 - 2026-12-10. Move observability (`--trace`, `--why`, `--listing`, `--provenance`, `--provenance-note`, `--dwarf`, `--coverage`, `--stats`, `--names`, `--probe`) onto self-hosted Fiat (`DEV_TRACE` in `src/` + `src/fiat_cli.c` linked with `build/libfiat.a`), split standalone `--session` into `tools/fiat_session.c` (tracked in `#38`), and shrink `seed/fiat0.c` back to <= 700 lines of pure C99 bootstrap (`#22`). Keeps the C bootstrap small and auditable while making self-hosted Fiat the engine behind all observability and tooling. Would change only if `--session` is ported into self-hosted Lira (`#38`), at which point `tools/fiat_session.c` is retired too.
+- 2026-12-10. Emit AIR 2.5 / Metal 3.0 directly from `lib/air.fi`. Typed-pointer LLVM bitcode and compute metadata give us a binary target for macOS 13+ with Apple tooling as the oracle. Add deployment targets when a kernel needs newer features.
 - 2026-12-10. Add source-level `with "path"` overlay directive (`SPEC.md` §§3, 12). Lets a `.fi` file apply tuning/peephole overlays directly without requiring CLI `--with`; CLI `--with` still outranks source `with`, which outranks all normal program rules (including ones defined later). Reuses the existing overlay loader (`SYM_OVER`/`RULE_OVER`).
 - 2026-12-10. Use one AArch64 Lira core on Linux and macOS. The Mach-O image binds libSystem at load time and the macOS adapter implements the existing device ABI. Use system `codesign` with a fixed identifier and no timestamp after assembly. Revisit an in-repo signer if a signed cross-build from Linux becomes a requirement.
 - 2026-12-10. Keep `lib/elf.fi` (single minimal segment) for the <= 32 KB self-hosted core binary and add `lib/elf-seg.fi` (page-aligned R/RX/RW `PT_LOAD` + real `.bss` + section headers) and `lib/elf-obj.fi` (relocatable `ET_REL` `.o` using ghost memory tables). Page-aligning three segments adds ~8 KB of zero padding, which would push `build/fiat-x64` (26.9 KB) over the 32 KB M2 budget.
@@ -28,6 +29,7 @@ Newest first. Date, what, why, what would change it.
 
 # Failed approaches
 
+- Floating-point division and remainder with LLVM's unsigned integer binop IDs failed Apple bitcode decoding. AIR uses the signed integer IDs for these float operations.
 - A separate tuning language (`prefer`, `supplement`). Rules already said it.
 - One ratcheted guard for both encodings and conditions (`tests/cases.txt: ratchet-sticks`).
 - A general rule written after a specific one: `mul d, v` after `mul d:reg, s:reg` recursed forever.

@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""Check AIR encoding and cross-assembler identity, with LLVM and Metal oracles."""
+import argparse
+import json
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FIAT0 = ROOT / "build/fiat0"
+EXAMPLE = ROOT / "spikes/air.fi"
+TRIPLE = "air64_v25-apple-macosx13.0.0"
+METAL = ["xcrun", "--sdk", "macosx", "metal"]
+INT_OPS = "add sub mul udiv sdiv urem srem shl lshr ashr and or xor".split()
+FLOAT_OPS = "fadd fsub fmul fdiv frem".split()
+
+
+class Bitcode:
+    """Read the LLVM bitstream records used by this target."""
+
+    def __init__(self, air):
+        magic, version, offset, size, cpu = struct.unpack_from("<5I", air)
+        assert (magic, version, offset, cpu) == (0x0B17C0DE, 0, 20, 0xFFFFFFFF)
+        assert len(air) % 16 == 0
+        assert size % 4 == 0 and len(air) - 16 < offset + size <= len(air)
+        assert not any(air[offset + size:])
+        self.data = air[offset:offset + size]
+        assert self.data[:4] == b"BC\xc0\xde"
+        self.pos = 32
+
+    def bits(self, width):
+        start = self.pos
+        self.pos += width
+        assert self.pos <= 8 * len(self.data)
+        chunk = int.from_bytes(self.data[start // 8:(self.pos + 7) // 8], "little")
+        return (chunk >> (start % 8)) & ((1 << width) - 1)
+
+    def vbr(self, width):
+        value = shift = 0
+        flag = 1 << (width - 1)
+        while True:
+            group = self.bits(width)
+            value |= (group & (flag - 1)) << shift
+            if group < flag:
+                return value
+            shift += width - 1
+
+    def align(self):
+        padding = self.bits(-self.pos % 32)
+        assert padding == 0
+
+    def abbreviation(self):
+        descriptors = []
+        for _ in range(self.vbr(5)):
+            if self.bits(1):
+                descriptors.append(("literal", self.vbr(8)))
+            else:
+                kind = self.bits(3)
+                assert kind in (1, 3, 5)
+                descriptors.append((kind, self.vbr(5) if kind == 1 else None))
+        return descriptors
+
+    def abbreviated(self, descriptors):
+        values = []
+        rest = iter(descriptors)
+        for kind, argument in rest:
+            if kind == "literal":
+                values.append(argument)
+            elif kind == 1:
+                values.append(self.bits(argument))
+            elif kind == 3:
+                count = self.vbr(6)
+                element, width = next(rest)
+                assert (element, width) == (1, 8)
+                values.extend(self.bits(width) for _ in range(count))
+            else:
+                count = self.vbr(6)
+                self.align()
+                values.append(bytes(self.bits(8) for _ in range(count)))
+                self.align()
+        return values
+
+    def block(self, width, limit):
+        records = []
+        blocks = {}
+        abbreviations = []
+        while self.pos < limit:
+            opcode = self.bits(width)
+            if opcode == 0:
+                self.align()
+                assert self.pos == limit
+                break
+            if opcode == 1:
+                block_id, block_width = self.vbr(8), self.vbr(4)
+                self.align()
+                words = self.bits(32)
+                end = self.pos + words * 32
+                assert end <= limit and block_id not in blocks
+                blocks[block_id] = self.block(block_width, end)
+            elif opcode == 2:
+                abbreviations.append(self.abbreviation())
+            elif opcode == 3:
+                code, count = self.vbr(6), self.vbr(6)
+                records.append([code, *(self.vbr(6) for _ in range(count))])
+            else:
+                records.append(self.abbreviated(abbreviations[opcode - 4]))
+        return records, blocks
+
+
+def check_module(binary, name, buffers):
+    reader = Bitcode(binary)
+    records, outer = reader.block(2, len(reader.data) * 8)
+    assert records == [] and set(outer) == {8, 23}
+    assert outer[23] == ([[1, name.encode()]], {})
+    module, blocks = outer[8]
+    assert [1, 2] in module and [2, *TRIPLE.encode()] in module
+    assert set(blocks) == {11, 12, 15, 17}
+    types, _ = blocks[17]
+    assert types[:7] == [[1, 8], [2], [7, 32], [7, 64], [3], [8, 1, 1], [8, 3, 1]]
+    assert types[7] == [21, 0, 0, *(buffer[1] for buffer in buffers), 1]
+
+    metadata, _ = blocks[15]
+    entries = [entry for entry in metadata if entry[0] in (1, 2, 3)]
+    named = {
+        bytes(entry[1:]).decode(): metadata[i + 1][1:]
+        for i, entry in enumerate(metadata) if entry[0] == 4
+    }
+
+    def match_entry(index):
+        code, *data = entries[index - 1]
+        if code == 1:
+            return bytes(data).decode()
+        if code == 2:
+            type_id, value_id = data
+            return value_id - 1 if type_id == 1 and value_id < 33 else (type_id, value_id)
+        return [match_entry(i) for i in data]
+
+    assert match_entry(named["air.version"][0] + 1) == [2, 5, 0]
+    assert match_entry(named["air.language_version"][0] + 1) == ["Metal", 3, 0, 0]
+    function, attributes, args = match_entry(named["air.kernel"][0] + 1)
+    assert function == (7, 0) and attributes == []
+    assert len(args) == len(buffers) + 1
+    for index, (buffer, pointer, access) in enumerate(buffers):
+        assert args[index] == [
+            index, "air.buffer", "air.location_index", index, 1, access,
+            "air.address_space", 1, "air.arg_type_size", 4, "air.arg_type_align_size", 4,
+            "air.arg_type_name", "float" if pointer == 5 else "uint", "air.arg_name", buffer,
+        ]
+    assert args[-1] == [
+        len(buffers), "air.thread_position_in_grid", "air.arg_type_name",
+        "uint", "air.arg_name", "tid",
+    ]
+    instructions, function_blocks = blocks[12]
+    assert instructions[0] == [1, 1] and instructions[-1] == [10]
+    return instructions[1:-1], function_blocks[11][0]
+
+
+def assemble(host, source, output):
+    subprocess.run([FIAT0, source, output], check=True)
+    native = output.with_suffix(".self.air")
+    subprocess.run([host, source, native], check=True)
+    result = output.read_bytes()
+    assert result == native.read_bytes(), f"{source.name}: different AIR bytes"
+    return result
+
+
+def source_file(directory, name, body):
+    path = directory / f"{name}.fi"
+    path.write_text(f'include "{ROOT}/lib/air.fi"\n' + body)
+    return path
+
+
+def check_operations(host, directory):
+    operations = [
+        "air.load ia, ints, air.tid",
+        "air.load fa, floats, air.tid",
+        "air.store ints, zero, minimum",
+        "air.store ints, two, unsigned_max",
+        "air.store floats, zero, negative_zero",
+    ]
+    for op in INT_OPS:
+        operations.extend([f"air.{op} v_{op}, ia, two", f"air.store ints, air.tid, v_{op}"])
+    for op in FLOAT_OPS:
+        operations.extend([f"air.{op} v_{op}, fa, half", f"air.store floats, air.tid, v_{op}"])
+    source = source_file(directory, "operations", """
+air.kernel "operations"
+    air.buffer ints, "ints", air.i32, air.read_write
+    air.buffer floats, "floats", air.f32, air.read_write
+air.constants
+    air.const.i32 zero, 0
+    air.const.i32 two, 2
+    air.const.i32 minimum, -2147483648
+    air.const.i32 unsigned_max, 0xffffffff
+    air.const.f32 half, 0x3f000000
+    air.const.f32 negative_zero, 0x80000000
+air.body
+    """ + "\n    ".join(operations) + """
+    air.ret
+air.finish
+""")
+    output = directory / "operations.air"
+    instructions, constants = check_module(assemble(host, source, output), "operations", [
+        ("ints", 4, "air.read_write"), ("floats", 5, "air.read_write"),
+    ])
+    assert constants == [
+        [1, 1], [4, 0], [1, 1], [4, 4], [1, 1], [4, 0x100000001], [1, 1], [4, 3],
+        [1, 3], [6, 0x3F000000], [1, 3], [6, 0x80000000],
+    ]
+    assert [entry[-1] for entry in instructions if entry[0] == 2] == [
+        *range(13), 0, 1, 2, 4, 6,
+    ]
+    assert [entry[2] for entry in instructions if entry[0] == 20] == [1, 3]
+    return output
+
+
+def check_limits(host, directory):
+    kernel = "kernel_with_a_name_longer_than_thirty_one_bytes"
+    names = [f"buffer_{i}_" + "x" * i for i in range(31)]
+    buffers = "".join(f'    air.buffer b{i}, "{name}", air.i32, air.read\n'
+                      for i, name in enumerate(names))
+    src = source_file(directory, "limit", f'air.kernel "{kernel}"\n{buffers}'
+                      "air.constants\nair.body\n    air.ret\nair.finish\n")
+    binary = assemble(host, src, directory / "limit.air")
+    check_module(binary, kernel, [(name, 4, "air.read") for name in names])
+
+
+def check_rejections(host, directory):
+    source = EXAMPLE.read_text().split('include "../lib/air.fi"\n', 1)[1]
+    failures = (
+        ("air.fadd sum, a, b", "air.add sum, a, b"),
+        ("air.store output, air.tid, sum", "air.store left, air.tid, sum"),
+        ("air.load a, left, air.tid", "air.load a, output, air.tid"),
+        ("air.load a, left, air.tid", "air.load a, left, b"),
+        ("air.store output, air.tid, sum", "air.store output, air.tid, air.tid"),
+        ("air.ret", ""),
+        ("air.ret", "air.ret\n    air.ret"),
+        ("air.constants", "air.constants\n    air.const.i32 invalid, 0x100000000"),
+        ("air.constants", "air.constants\n    air.const.i32 invalid, -2147483649"),
+        ("air.constants", "air.constants\n    air.const.f32 invalid, -1"),
+        ('"left", air.f32, air.read', '"left", air.f32, 3'),
+        ('"left", air.f32, air.read', '"left", 2, air.read'),
+        ("air.load a, left, air.tid", "air.load a, air.tid, air.tid"),
+        ("air.load b, right, air.tid", "air.load b, right, a"),
+    )
+    for index, (valid, invalid) in enumerate(failures):
+        candidate = source_file(directory, f"reject{index}", source.replace(valid, invalid, 1))
+        for assembler in (FIAT0, host):
+            run = subprocess.run([assembler, candidate, directory / "bad.air"], capture_output=True)
+            assert run.returncode and b"assert" in run.stderr, (candidate, assembler, run.stderr)
+
+
+def check_llvm(llvm_bin, vector, operations, directory):
+    def compare(binary, signature, instructions):
+        reference = directory / f"{binary.stem}.reference.bc"
+        body = "\n  ".join([*instructions, "ret void"])
+        ir = f'target triple = "{TRIPLE}"\ndefine void {signature} {{\n  {body}\n}}\n'
+        subprocess.run([llvm_bin / "llvm-as", "-o", reference], input=ir, text=True, check=True)
+        exported = subprocess.check_output([llvm_bin / "llvm-dis", binary, "-o", "-"], text=True)
+        assert f'target triple = "{TRIPLE}"' in exported
+        assert all(f"!air.{name} = !{{" in exported for name in ("kernel", "version", "language_version"))
+        subprocess.run([llvm_bin / "llvm-diff", reference, binary], check=True)
+
+    def address(name, type_name, buffer_name, index="%tid"):
+        return [
+            f"%{name}.index = zext i32 {index} to i64",
+            f"%{name}.ptr = getelementptr {type_name}, ptr addrspace(1) %{buffer_name}, i64 %{name}.index",
+        ]
+
+    def load(name, type_name, buffer_name):
+        return [
+            *address(name, type_name, buffer_name),
+            f"%{name} = load {type_name}, ptr addrspace(1) %{name}.ptr, align 4",
+        ]
+
+    def store(name, type_name, buffer_name, value, index="%tid"):
+        return [
+            *address(name, type_name, buffer_name, index),
+            f"store {type_name} {value}, ptr addrspace(1) %{name}.ptr, align 4",
+        ]
+
+    compare(
+        vector,
+        "@vector_add(ptr addrspace(1) %left, ptr addrspace(1) %right, "
+        "ptr addrspace(1) %output, i32 %tid)",
+        [
+            *load("a", "float", "left"),
+            *load("b", "float", "right"),
+            "%sum = fadd float %a, %b",
+            *store("out", "float", "output", "%sum"),
+        ],
+    )
+    body = [
+        *load("ia", "i32", "ints"),
+        *load("fa", "float", "floats"),
+        *store("low", "i32", "ints", "-2147483648", "0"),
+        *store("high", "i32", "ints", "-1", "2"),
+        *store("negzero", "float", "floats", "-0.000000e+00", "0"),
+    ]
+    for op in INT_OPS:
+        body.extend([f"%{op} = {op} i32 %ia, 2", *store(op, "i32", "ints", f"%{op}")])
+    for op in FLOAT_OPS:
+        body.extend([f"%{op} = {op} float %fa, 0.5", *store(op, "float", "floats", f"%{op}")])
+    compare(operations, "@operations(ptr addrspace(1) %ints, ptr addrspace(1) %floats, i32 %tid)", body)
+    print("AIR: LLVM matched vector_add and all 18 scalar operations with zero IR differences")
+
+
+def metal_tool(name):
+    return subprocess.check_output([*METAL, f"-print-prog-name={name}"], text=True).strip()
+
+
+def check_metal(vector, operations, directory, run_gpu):
+    def disassemble(binary):
+        return subprocess.check_output(
+            [*METAL, "-x", "ir", "-target", TRIPLE, "-S", "-emit-llvm", binary, "-o", "-"],
+            text=True,
+        )
+
+    vector_ir = disassemble(vector)
+    assert "define void @vector_add(float addrspace(1)*" in vector_ir
+    assert "fadd float" in vector_ir
+    ir = disassemble(operations)
+    for op in [*INT_OPS, *FLOAT_OPS]:
+        assert f" = {op} {'float' if op in FLOAT_OPS else 'i32'} " in ir, op
+
+    library = directory / "vector_add.metallib"
+    archive = directory / "vector_add.binary.metallib"
+    config = directory / "vector_add.mtlp-json"
+    config.write_text(json.dumps({"pipelines": {
+        "compute_pipelines": [{"compute_function": "vector_add"}],
+    }}))
+    subprocess.run([*METAL, "-target", "air64-apple-macosx13.0", vector, "-o", library], check=True)
+    validator = metal_tool("metal-validate")
+    subprocess.run([validator, library], check=True)
+    subprocess.run([
+        metal_tool("metal-tt"), "-target", "air64-apple-macosx13.0", "-arch", "applegpu_g13g",
+        "-o", archive, config, library,
+    ], check=True)
+    subprocess.run([validator, archive], check=True)
+    architectures = subprocess.check_output([metal_tool("metal-lipo"), archive, "-archs"], text=True)
+    assert architectures.split() == ["applegpu_g13g"]
+    print("AIR: Apple toolchain verified scalar ops, Metal library and G13 native archive")
+
+    if run_gpu:
+        runner = directory / "air_gpu"
+        subprocess.run([
+            "xcrun", "--sdk", "macosx", "clang", "-fobjc-arc", "-Wall", "-Wextra",
+            "-framework", "Foundation", "-framework", "Metal", ROOT / "spikes/air_gpu.m",
+            "-o", runner,
+        ], check=True)
+        subprocess.run([runner, library], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("host", type=Path, help="self-hosted Fiat for this machine")
+    parser.add_argument("--llvm-bin", type=Path, help="LLVM 18 bin directory for the differential oracle")
+    parser.add_argument("--metal", action="store_true", help="verify with the Apple Metal toolchain")
+    parser.add_argument("--gpu", action="store_true", help="also dispatch on the local Metal device")
+    options = parser.parse_args()
+
+    with tempfile.TemporaryDirectory(prefix="fiat-air-") as tmp:
+        directory = Path(tmp)
+        vector = directory / "vector_add.air"
+        host = options.host.resolve()
+        instructions, constants = check_module(assemble(host, EXAMPLE, vector), "vector_add", [
+            ("left", 5, "air.read"), ("right", 5, "air.read"), ("output", 5, "air.read_write"),
+        ])
+        assert not constants
+        assert [entry[0] for entry in instructions] == [3, 43, 20, 3, 43, 20, 2, 3, 43, 44]
+        operations = check_operations(host, directory)
+        check_limits(host, directory)
+        check_rejections(host, directory)
+        print("AIR: checked bitcode, ABI, scalar operations, limits, rejection and byte identity")
+        if options.llvm_bin:
+            check_llvm(options.llvm_bin, vector, operations, directory)
+        if options.metal or options.gpu:
+            check_metal(vector, operations, directory, options.gpu)
+
+
+if __name__ == "__main__":
+    main()

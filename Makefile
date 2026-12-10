@@ -2,6 +2,7 @@
 # Linux `make check` also needs Python 3, Node, QEMU user-mode (AArch64 and RISC-V),
 # the AArch64 GNU cross-compiler and Unicorn.
 # Debian/Ubuntu: apt install gcc make python3 nodejs qemu-user-static gcc-aarch64-linux-gnu && pip install unicorn
+# The CI AIR oracle uses llvm-18 and AIR_LLVM_BIN=/usr/lib/llvm-18/bin.
 # Apple silicon `make check` needs Python 3, Node and the standard macOS tools.
 CC = cc
 F = build/fiat0
@@ -21,7 +22,7 @@ build/fiat0-san: seed/fiat0.c
 	$(CC) -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@ $<
 ifeq ($(HOST),Darwin-arm64)
 HOST_FIAT = $(MAC)
-CHECKS = machocheck wasm twins settle
+CHECKS = machocheck wasm aircheck twins settle
 smoke: machocheck
 fiat: $(MAC)
 	python3 tests/run.py $(MAC)
@@ -60,7 +61,7 @@ $(MAC): $(MAC_SRC) src/*.fi lib/*.fi build/fiat0
 	$(call assemble_macos,$(F),$<,$@)
 else
 HOST_FIAT = build/fiat-x64
-CHECKS = isa elfcheck libfiat search withcheck m7 m8 wave3 wave4 wave6 wave7 types lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse
+CHECKS = isa elfcheck libfiat search withcheck m7 m8 wave3 wave4 wave6 wave7 types lux blocks lexer memcheck lexdump blockdump embed wasm aircheck twins settle semantics observe translate reverse
 smoke: lux
 fiat: build/fiat-x64 build/fiat-a64 build/fiat-rv64
 	python3 tests/run.py build/fiat-x64
@@ -149,6 +150,12 @@ lint:
 	python3 tools/isa_coverage.py --check
 isa: build/fiat0 build/fiat
 	python3 spikes/isa_diff.py
+aircheck: build/fiat0 $(HOST_FIAT)
+	python3 spikes/air_check.py $(HOST_FIAT) $(if $(AIR_LLVM_BIN),--llvm-bin "$(AIR_LLVM_BIN)")
+air-metal: build/fiat0 $(HOST_FIAT)
+	python3 spikes/air_check.py $(HOST_FIAT) --metal
+air-gpu: build/fiat0 $(HOST_FIAT)
+	python3 spikes/air_check.py $(HOST_FIAT) --gpu
 elfcheck: build/fiat build/fiat-x64 build/fiat-a64
 	python3 spikes/elf_check.py
 build/libfiat-x64.bin: src/libfiat-x64.fi src/*.fi lib/*.fi build/fiat0
@@ -207,4 +214,4 @@ clean:
 build/memcheck-x64 build/memcheck-a64: src/*.fi spikes/memcheck.fi
 build/lexdump-x64 build/lexdump-a64: src/*.fi spikes/lexdump.fi
 build/blockdump-x64 build/blockdump-a64: src/*.fi spikes/blockdump.fi
-.PHONY: fiat0 smoke check lint isa elfcheck libfiat search m7 m8 wave3 wave4 wave6 wave7 types conform fiat selfhost cross machocheck lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse clean
+.PHONY: fiat0 smoke check lint isa aircheck air-metal air-gpu elfcheck libfiat search m7 m8 wave3 wave4 wave6 wave7 types conform fiat selfhost cross machocheck lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse clean

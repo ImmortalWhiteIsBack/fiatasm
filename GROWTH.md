@@ -43,7 +43,7 @@ Any machine can be a target. Only a CPU-like machine can be a host. Deciding thi
 | **CUDA Tile IR** | medium | never | NVIDIA's `tileiras` (not yet run) | The NVIDIA target. See 4.2 |
 | **SPIR-V** | medium | never | `spirv-val` | Binary words, so a natural fit. Needs unique ids: gap G2 |
 | **AMD GPU** | medium | never | `llvm-mc -mcpu=gfx...` | Documented machine code, unlike NVIDIA's |
-| **Metal (AIR)** | poor | never | – | Undocumented. Emit Metal source text, or skip |
+| **Metal (AIR)** | scalar compute | never | Apple `metal`, `metal-tt`, GPU | See `lib/air.fi` and [AIR coverage](STATUS.md) |
 | **Cortex-M / AVR** | easy | no | gas, qemu | Good showcase for a tiny assembler |
 
 ### 4.1 WebAssembly
