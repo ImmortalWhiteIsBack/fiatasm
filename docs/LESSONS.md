@@ -4,6 +4,13 @@ Recurring pitfalls and their recoveries. Read before starting work; add an entry
 
 ## Entries
 
+- **Review REPL state changes through live inputs.** Editing an include between queries exposes stale inspection, and an oversized PTY paste exposes partial staging. A successful cold suite alone misses both.
+- **Keep kernel metadata in signal context copies.** The x86-64 signal frame stores XSAVE metadata beside the x87/SSE register bytes. Overwriting the entire legacy area made Rosetta reject `rt_sigreturn`. Copy only the register area and verify a SIMD value across separate cells.
+- **A Docker guest can read ahead on scripted input.** Give the QEMU launcher a dedicated pipe and forward one line at a time through the guest's `:quit`. This leaves following commands for the host REPL. Keep direct terminal inheritance for interactive guests.
+
+- **Exercise terminal editing through a PTY.** Pipes cannot catch cursor, paste or terminal-mode bugs. On Darwin, termios may report the transient `PENDIN` bit after returning to canonical mode with input queued. Compare the restored settings with that bit masked.
+  - Learned while testing the Fiat REPL (`#32`).
+
 - **Fuzz harnesses that catch `Exception` hide crashes in the lab.** `spikes/twins.py` counted unexpected Python exceptions in `odd` without failing the exit code, so `fits(0, 0)`, `arg(unknown)` and `file(123)` crashed `seed/lab.py` with `ValueError`/`TypeError`/`AttributeError` while `seed/fiat0.c` handled them cleanly.
   - Do: add explicit edge-case conformance tests in `tests/cases.txt` for every built-in function's domain boundaries (unknowns, wrong types, non-positive widths). Do not rely on fuzzing alone to catch unhandled exceptions.
   - Learned during M0 handoff review.

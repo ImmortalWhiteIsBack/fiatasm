@@ -1,0 +1,21 @@
+; fiat-repl-linux-rv64.fi – Fiat REPL executable for Linux RV64.
+;
+; Layer: static ELF, portable Lira frontend, RISC-V Linux runtime.
+; Kernel signal frames save the guest context across cells. The same
+; image runs under QEMU user mode with persistent guest registers and data.
+
+ghost repl_build[0] = 1
+include "../lib/lira-rv64.fi"
+include "../lib/std.fi"
+include "../lib/elf.fi"
+include "repl-state.fi"
+include "../lib/linux.fi"
+include "repl-linux-rv64.fi"
+include "repl-linux.fi"
+include "repl-host.fi"
+
+align 4096
+image_end:
+let repl_state = image_end + 8192
+org image_end + 24576
+bss_end:

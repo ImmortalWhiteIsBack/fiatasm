@@ -1,0 +1,49 @@
+; fiat-repl-macos-arm64.fi – Native Fiat REPL for Apple silicon.
+;
+; Layer: Mach-O composition, portable Lira core and REPL, Darwin host adapter.
+; The regular device table still starts at macho.data + MACOS_CTX.
+; Extra libSystem imports and session bookkeeping have separate storage.
+; The host maps user code RX and user data/stack RW.
+
+ghost repl_build[0] = 1
+include "../lib/lira-a64.fi"
+include "../lib/std.fi"
+include "../lib/macho.fi"
+include "repl-state.fi"
+@says "bind the REPL-only libSystem pointer slots at __DATA + 2048"
+rule repl.binds
+    emit 1, 0x72, 0x80, 0x10
+    macho.bind "_fork"
+    macho.bind "_waitpid"
+    macho.bind "_mprotect"
+    macho.bind "_sys_icache_invalidate"
+    macho.bind "_sigaction"
+    macho.bind "_sigaltstack"
+    macho.bind "_raise"
+    macho.bind "_alarm"
+    macho.bind "_isatty"
+    macho.bind "_tcgetattr"
+    macho.bind "_tcsetattr"
+    macho.bind "_getenv"
+    macho.bind "_ioctl"
+    macho.bind "_signal"
+    macho.bind "_poll"
+    macho.bind "_execv"
+    macho.bind "_pipe"
+    macho.bind "_dup2"
+
+end
+
+include "../lib/macos.fi"
+include "repl-macos-arm64.fi"
+
+include "repl-host.fi"
+
+macho.text_end:
+align MACHO_PAGE
+macho.data:
+fill MACHO_PAGE
+macho.binds:
+macos.binds
+align 8
+macho.end:

@@ -1,0 +1,298 @@
+; repl-qemu.fi – Hand the terminal to a persistent QEMU guest REPL.
+;
+; Layer: portable Lira. The host suspends its command loop while the child
+; owns the terminal. The static guest handles its own assembly, signals,
+; registers and memory. Exiting the guest resumes the unchanged host world.
+; All returning routines preserve s0..s4.
+
+; repl_qemu_command(name=r0) – launch a guest or show the accepted ISAs.
+repl_qemu_command:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0
+    ld1 r0, [s0 + 0]
+    jne r0, 0, .named
+    lea r0, repl_state
+    ld s1, [r0 + RP_TARGET]
+    jmp .selected
+.named:
+    mov r0, s0
+    call repl_target_id
+    jlt r0, 0, .help
+    mov s1, r0
+.selected:
+    lea r0, repl_qemu_env
+    call repl_getenv
+    jne r0, 0, .inside
+
+    lea r0, repl_qemu_helper
+    call repl_sibling
+    mov s2, r0
+    shl s1, 3
+    lea r0, repl_qemu_guests
+    add r0, s1
+    ld r0, [r0 + 0]
+    lea r1, repl_qemu_guests
+    add r0, r1
+    call repl_sibling
+    mov s3, r0
+    shr s1, 3
+    mov r0, s1
+    call repl_target_name
+    mov s1, r0
+
+    call repl_panels_close
+    set s0, 0
+    set r0, 0
+    call repl_isatty
+    jne r0, 0, .fork
+    lea r0, repl_state + RP_QEMU_PIPE
+    call repl_pipe
+    jne r0, 0, .failed
+    set s0, 1
+.fork:
+    call repl_fork
+    jeq r0, 0, .child
+    shl r0, 32
+    sar r0, 32
+    jlt r0, 0, .fork_failed
+    jeq s0, 0, .wait
+    push r0
+    call repl_qemu_feed
+    pop r0
+.wait:
+    call repl_wait
+    jne r0, 0, .failed
+    lea r0, repl_qemu_returned
+    call repl_puts
+    jmp .done
+.child:
+    set r0, REPL_SIGINT
+    set r1, 0
+    call repl_signal_mode
+    jeq s0, 0, .execute
+    lea r0, repl_state + RP_QEMU_PIPE
+    ld4 r0, [r0 + 0]
+    call repl_dup_stdin
+    jne r0, 0, .child_error
+    lea r0, repl_state + RP_QEMU_PIPE
+    ld4 r0, [r0 + 0]
+    dev DEV_CLOSE
+    lea r0, repl_state + RP_QEMU_PIPE
+    ld4 r0, [r0 + 4]
+    dev DEV_CLOSE
+.execute:
+    mov r0, s2
+    mov r1, s1
+    mov r2, s3
+    call repl_qemu_exec
+.child_error:
+    lea r0, repl_qemu_shell_error
+    call write_cstr_err
+    set r0, 2
+    dev DEV_EXIT
+.failed:
+    lea r0, repl_qemu_failed
+    call write_cstr_err
+    jmp .done
+.fork_failed:
+    jeq s0, 0, .failed
+    lea r0, repl_state + RP_QEMU_PIPE
+    ld4 r0, [r0 + 0]
+    dev DEV_CLOSE
+    lea r0, repl_state + RP_QEMU_PIPE
+    ld4 r0, [r0 + 4]
+    dev DEV_CLOSE
+    jmp .failed
+.inside:
+    lea r0, repl_qemu_inside
+    call repl_puts
+    jmp .done
+.help:
+    lea r0, repl_qemu_help
+    call repl_puts
+.done:
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_qemu_feed() – forward complete input lines through the guest's :quit.
+; The parent owns the original stdin so an emulator wrapper cannot read ahead
+; into the next host command. The child owns the opposite end of this pipe.
+repl_qemu_feed:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    lea r0, repl_state + RP_QEMU_PIPE
+    ld4 s0, [r0 + 4]
+    ld4 r0, [r0 + 0]
+    dev DEV_CLOSE
+    set r0, REPL_SIGPIPE
+    set r1, 1
+    call repl_signal_mode
+    lea s1, repl_line
+.line:
+    mov r0, s1
+    call repl_readline
+    jlt r0, 0, .done
+    mov s2, r0
+    mov s3, s1
+.bytes:
+    jeq s2, 0, .newline
+    mov r0, s0
+    mov r1, s3
+    mov r2, s2
+    dev DEV_WRITE
+    jle r0, 0, .done
+    add s3, r0
+    sub s2, r0
+    jmp .bytes
+.newline:
+    mov r0, s0
+    lea r1, str_nl
+    set r2, 1
+    dev DEV_WRITE
+    jne r0, 1, .done
+    mov r0, s1
+    call repl_skip_ws
+    mov s3, r0
+    call cstr_len
+    jb r0, 5, .line
+    mov r0, s3
+    lea r1, repl_qemu_quit
+    set r2, 5
+    call mem_eq
+    jeq r0, 0, .line
+    ld1 r0, [s3 + 5]
+    jeq r0, 0, .done
+    jeq r0, ' ', .done
+    jne r0, 9, .line
+.done:
+    mov r0, s0
+    dev DEV_CLOSE
+    set r0, REPL_SIGPIPE
+    set r1, 0
+    call repl_signal_mode
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_qemu_exec(helper=r0, isa=r1, guest=r2) – exec /bin/sh in the child.
+repl_qemu_exec:
+    begin
+    push r0
+    push r0
+    push r0
+    push r0
+    push r0
+    getsp r3
+    lea r4, repl_shell_path
+    st [r3 + 0], r4
+    st [r3 + 8], r0
+    st [r3 + 16], r1
+    st [r3 + 24], r2
+    set r1, 0
+    st [r3 + 32], r1
+    mov r0, r4
+    mov r1, r3
+    call repl_exec_program
+    pop r1
+    pop r1
+    pop r1
+    pop r1
+    pop r1
+    return
+
+; repl_sibling(basename=r0) -> r0 allocated path next to argv[0].
+repl_sibling:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0
+    call cstr_len
+    mov s3, r0
+    set r0, 0
+    dev DEV_ARG
+    mov s1, r0
+    set s2, 0
+    set r1, 0
+.scan:
+    ld1 r2, [r0 + 0]
+    jeq r2, 0, .prefix
+    add r0, 1
+    add r1, 1
+    jne r2, '/', .scan
+    mov s2, r1
+    jmp .scan
+.prefix:
+    jne s2, 0, .allocate
+    lea s1, repl_qemu_build
+    set s2, 6
+.allocate:
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    mov r1, s2
+    add r1, s3
+    add r1, 1
+    call arena_alloc
+    push r0
+    mov r1, s1
+    mov r2, s2
+    call mem_copy
+    pop r0
+    push r0
+    add r0, s2
+    mov r1, s0
+    mov r2, s3
+    add r2, 1
+    call mem_copy
+    pop r0
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+align 8
+repl_qemu_guests:
+    emit 8, repl_qemu_a64 - repl_qemu_guests
+    emit 8, repl_qemu_x64 - repl_qemu_guests
+    emit 8, repl_qemu_rv64 - repl_qemu_guests
+repl_qemu_a64:
+    emit 1, "fiat-repl-linux-a64", 0
+repl_qemu_x64:
+    emit 1, "fiat-repl-linux-x64", 0
+repl_qemu_rv64:
+    emit 1, "fiat-repl-linux-rv64", 0
+repl_qemu_build:
+    emit 1, "build/", 0
+repl_qemu_helper:
+    emit 1, "fiat-qemu", 0
+repl_qemu_env:
+    emit 1, "FIAT_REPL_QEMU", 0
+repl_qemu_quit:
+    emit 1, ":quit", 0
+repl_shell_path:
+    emit 1, "/bin/sh", 0
+repl_qemu_help:
+    emit 1, "Use :qemu for the selected ISA, or :qemu arm64, :qemu x86-64, or :qemu rv64.", 10, 0
+repl_qemu_returned:
+    emit 1, "Returned from the QEMU guest.", 10, 0
+repl_qemu_inside:
+    emit 1, "Already in a QEMU guest. :quit returns to the host session.", 10, 0
+repl_qemu_failed:
+    emit 1, "QEMU guest exited with an error. The host session is still active.", 10, 0
+repl_qemu_shell_error:
+    emit 1, "Could not start the QEMU launcher.", 10, 0
+align 4

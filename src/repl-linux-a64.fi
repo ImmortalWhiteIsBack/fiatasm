@@ -1,0 +1,116 @@
+; repl-linux-a64.fi – Linux arm64 syscall and signal-context adapter.
+;
+; Layer: native AArch64 syscall ABI and portable Lira state copies. Linux
+; saves x0..x30, SP, PC and PSTATE consecutively and places FPSIMD records
+; in sigcontext.__reserved. Callers preserve s0..s4.
+
+let REPL_NR_EXECVE = 221
+let REPL_NR_PIPE2 = 59
+let REPL_NR_DUP3 = 24
+let REPL_NR_RT_SIGACTION = 134
+let REPL_NR_RT_SIGRETURN = 139
+let REPL_NR_SIGALTSTACK = 132
+let REPL_NR_MPROTECT = 226
+let REPL_NR_IOCTL = 29
+let REPL_NR_WAIT4 = 260
+let REPL_NR_GETPID = 172
+let REPL_NR_KILL = 129
+let REPL_NR_SETITIMER = 103
+let REPL_NR_POLL = 73
+let REPL_SIGNAL_PC_BIAS = 0
+
+rule repl.sys n => l.sys n
+
+; repl_fork() -> r0 child PID (zero in child), or negative errno.
+repl_fork:
+    set r0, 17                              ; clone(SIGCHLD, 0, 0, 0, 0)
+    set r1, 0
+    set r2, 0
+    set r3, 0
+    set r4, 0
+    l.sys 220
+
+; repl_map(bytes=r0, prot=r1, flags=r2) -> r0 address or negative errno.
+repl_map:
+    mov r3, r2
+    or r3, 0x20
+    mov r2, r1
+    mov r1, r0
+    set r0, 0
+    set r4, -1
+    set r5, 0
+    l.sys 222
+
+; repl_thread_save(ucontext=r0, snapshot=r1) and repl_thread_restore take
+; the kernel signal context in r0. Restore takes the new entry PC in r2.
+; Linux UAPI asm/sigcontext.h and asm/ucontext.h provide the layout.
+repl_thread_save:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    mov s1, r1
+    mov r0, s1
+    mov r1, s0
+    add r1, 184                            ; ucontext: 176, sigcontext.regs: 8
+    set r2, 272
+    call mem_copy
+    add s0, 464                            ; ucontext: 176, reserved: 288
+    ld4 r0, [s0 + 0]
+    jne r0, 0x46508001, .done               ; FPSIMD_MAGIC
+    mov r0, s1
+    add r0, 272
+    mov r1, s0
+    add r1, 8                              ; keep kernel record header
+    set r2, 520
+    call mem_copy
+.done:
+    pop s1
+    pop s0
+    return
+
+repl_thread_restore:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r0
+    add s0, 184
+    mov s1, r1
+    mov s2, r2
+    ld r0, [s0 + REPL_PSTATE]
+    and r0, 0x0fffffff
+    push r0
+    mov r0, s0
+    mov r1, s1
+    set r2, 272
+    call mem_copy
+    pop r0
+    ld r1, [s0 + REPL_PSTATE]
+    and r1, 0xf0000000
+    or r0, r1
+    st [s0 + REPL_PSTATE], r0
+    st [s0 + REPL_PC], s2
+    add s0, 280
+    ld4 r0, [s0 + 0]
+    jne r0, 0x46508001, .done
+    mov r0, s0
+    add r0, 8
+    mov r1, s1
+    add r1, 272
+    set r2, 520
+    call mem_copy
+.done:
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_thread_pc(ucontext=r0) -> r0 interrupted PC.
+repl_thread_pc:
+    ld r0, [r0 + 184 + REPL_PC]
+    c.ret0
+
+@from "Arm Architecture Reference Manual DDI 0487, C6.2 BRK (Break instruction)"
+repl_trap_word:
+    emit 4, 0xd4200000
