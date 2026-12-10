@@ -22,6 +22,7 @@ Single source of truth for what is true of the codebase right now. Update this f
 | Wave 3. WebAssembly 2.0 & eBPF | **done** | `lib/wasm.fi` (full i32/i64/memory/table/import/conversion ops, validated & executed in Node.js) and `lib/ebpf.fi` (RFC 9669 ALU64/ALU32/LDDW/LDX/STX/JMP/CALL/EXIT, `EM_BPF` ELF64 `.o` + RFC 9669 VM), all rules `@from`, verified by `spikes/wave3_check.py` |
 | Wave 4. WebAssembly host (`lib/lira-wasm.fi`) | **done** | `lib/lira-wasm.fi` (`br_table` dispatch loop over 35 compact Lira ops + Data section at `0x10000`), `src/fiat-wasm.fi` (40,964 bytes, core unchanged), `tools/fiat-wasm.js`; `build/fiat.wasm` running in Node.js assembles `src/fiat-x64.fi` to the exact same bytes as native M2 and self-hosts `src/fiat-wasm.fi` byte-for-byte (`make wave4`) |
 | Wave 6. Editor service (LSP) & lifter | **done** | `tools/fiat_lsp.py` (LSP 3.17 over `fiat0 --session`, 8.6 ms edit-to-bytes latency < 20 ms, live diagnostics, hover `@says`/`@from`, go-to-definition) and `tools/lift.py` (x86-64 -> portable Lira -> AArch64 & RISC-V 64, 100/100 inputs agree), verified by `spikes/lsp_check.py` |
+| Wave 7. SMT proofs & proof-gated search | **done** | `tools/prove.py` decodes emitted machine code into `QF_ABV` SMT-LIB2 and proves 57/57 Lira lowering rules each on x86-64, AArch64, and RISC-V 64 (`z3` `unsat`, 171/171); `tools/search.py --prove` rejects unsound candidates and emits `@proven` overlays without altering default builds (`spikes/prove_check.py`) |
 
 ## Implementations
 

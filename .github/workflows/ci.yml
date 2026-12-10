@@ -17,7 +17,7 @@ jobs:
       - name: Install toolchain and emulators
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc make python3 python3-pip nodejs qemu-user-static gcc-aarch64-linux-gnu
+          sudo apt-get install -y -qq gcc make python3 python3-pip nodejs qemu-user-static gcc-aarch64-linux-gnu z3
           python3 -m pip install --break-system-packages -q unicorn
       - name: Run full check suite
         run: make check

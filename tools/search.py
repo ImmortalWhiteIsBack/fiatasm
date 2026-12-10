@@ -98,13 +98,22 @@ def measure(bin_path, bench_cmd):
         return True, float(sz)
 
 def main():
-    ap = argparse.ArgumentParser(description='Fiat offline overlay rule search (M6a)')
+    ap = argparse.ArgumentParser(description='Fiat offline overlay rule search (M6a / Wave 7)')
     ap.add_argument('source', help='Input .fi program')
     ap.add_argument('--candidates', required=True, help='Candidate rules .fi file')
     ap.add_argument('--out', required=True, help='Output overlay .fi file (written only on improvement)')
     ap.add_argument('--bench', default=None, help='Verification/benchmark command (use {bin} placeholder)')
+    ap.add_argument('--prove', action='store_true', help='Gate every candidate on a formal Z3 SMT equivalence proof (Wave 7)')
+    ap.add_argument('--arch', default='x64', choices=['x64', 'a64', 'rv64'], help='Target architecture for --prove')
     ap.add_argument('--fiat', default=DEFAULT_FIAT, help='Path to fiat0 binary')
     args = ap.parse_args()
+
+    prove_mod = None
+    if args.prove:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('fiat_prove', os.path.join(ROOT, 'tools', 'prove.py'))
+        prove_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(prove_mod)
 
     cands = split_candidates(open(args.candidates).read())
     with tempfile.TemporaryDirectory() as tmp:
@@ -121,13 +130,13 @@ def main():
         rule_ids = collect_rule_ids(base_tr)
 
         best_score = base_score
-        accepted = []  # list of (head, block, delta_str)
+        accepted = []  # list of (head, block, delta_str, proved)
 
         for idx, (head, block) in enumerate(cands):
             trial_ov = os.path.join(tmp, f'trial_{idx}.fi')
             trial_bin = os.path.join(tmp, f'trial_{idx}.bin')
             with open(trial_ov, 'w') as f:
-                for _, b, _ in accepted:
+                for _, b, _, _ in accepted:
                     f.write(b + '\n\n')
                 f.write(block + '\n')
             p = run_assemble(args.fiat, args.source, trial_bin, overlay=trial_ov, coverage=True)
@@ -137,11 +146,14 @@ def main():
             applied = re.findall(r'applied (\d+)', p.stdout)
             if not applied or int(applied[-1]) == 0:
                 continue
+            if prove_mod is not None:
+                if not prove_mod.prove_all([args.arch], overlay=trial_ov, rule_filter=head, fiat=args.fiat):
+                    continue
             ok, sc = measure(trial_bin, args.bench)
             if not ok:
                 continue
             if sc < best_score:
-                accepted.append((head, block, f'{best_score:g} -> {sc:g}'))
+                accepted.append((head, block, f'{best_score:g} -> {sc:g}', prove_mod is not None))
                 best_score = sc
 
         if not accepted:
@@ -152,9 +164,11 @@ def main():
         with open(args.out, 'w') as f:
             f.write(f'; Auto-generated overlay by tools/search.py for {args.source}\n')
             f.write(f'; Baseline: {base_score:g} -> Best: {best_score:g}\n\n')
-            for head, block, delta in accepted:
+            for head, block, delta, proved in accepted:
                 if '@for ' not in block and head in rule_ids:
                     f.write(f'@for "{rule_ids[head]}"\n')
+                if proved:
+                    f.write(f'@proven "z3 QF_ABV: {args.arch} {head} (unsat)"\n')
                 f.write(f'@tested "search: {delta}"\n')
                 f.write(block + '\n\n')
         print(f'search: found {len(accepted)} improvement(s): {base_score:g} -> {best_score:g} ({args.out})')
