@@ -1,0 +1,1187 @@
+; types.fi – Higher-level programming library over portable Lira.
+;
+; Layer: high-level abstractions -> portable Lira (`r0`..`r6`, `s0`..`s4`, `ctx`).
+; Requires: a Lira lowering library (`lira-x64.fi`, `lira-a64.fi`, `lira-rv64.fi`)
+;           and `std.fi` (`align`).
+;
+; Zero core changes: built entirely from Fiat classes, shapes, ghosts, and `assert`.
+;
+; Features:
+;   1. Basic & compound types:
+;        void, bool, u8, i8, u16, i16, u32, i32, u64, i64, ptr, *T, **T, T[N]
+;        Type IDs are 64-bit integers:
+;          1..65535          base / user types (scalars, structs, enums, bitfields)
+;          T + 0x10000       *T  (pointer depth 1)
+;          T + 0x20000       **T (pointer depth 2)
+;          0x100000 + S      function pointer of signature S
+;   2. Data structures:
+;        struct Name ... struct.end       aligned structs with tail padding
+;        enum Name ... enum.end           tagged unions (u64 tag @ 0, payload @ 8)
+;        bitfield Name :: U ... bitfield.end + pack.start / pack.set / pack.emit / pack.into / bf.get
+;        init Name ... init.end           checked static struct initializers with auto-padding
+;        get / set / lea.f / idx.ptr      typed memory access with width & sign-extension
+;   3. Function types & flow-sensitive TAL register types:
+;        sig Name (...) -> Ret            0..4 argument Lira signatures
+;        fn name :: Sig ... fn.end        prologue, signature registration, entry arg types
+;        as r, T / mov.t d, s             establish / propagate register type claims
+;        call.t fn / callr.t r, Sig       signature-checked direct & indirect calls
+;        Ghost registers `rt_r0`..`rt_s4` track register types and are automatically
+;        forgotten by the Fiat core at every label.
+;   4. Traits & vtables:
+;        trait Name ... trait.end         declare method slots & required signatures
+;        impl T for S [, lbl] ... impl.end verify completeness & signatures, emit static vtable
+;        vcall r0, T.m                    embedded vtable dispatch (`[r0 + 0]`)
+;        vcall.fat r0, vreg, T.m          fat-pointer vtable dispatch (`[vreg + slot*8]`)
+;   5. First-class `:op` combinators:
+;        op.add, op.sub, op.mul, op.and, op.or, op.xor, op.min, op.max
+;        apply op, d, s                   apply operation value to registers
+;        reduce op, dst, base, count      generic 64-bit array reduction (dst/base/count != r4..r6)
+
+; ============================================================================
+; 1. Type kind constants & built-in scalar types
+; ============================================================================
+
+let TY_VOID   = 0
+let TY_INT    = 1
+let TY_PTR    = 2
+let TY_STRUCT = 3
+let TY_ENUM   = 4
+let TY_BFIELD = 5
+let TY_ARRAY  = 6
+
+let TY_PTR_STEP = 0x10000                   ; *T = T + TY_PTR_STEP
+let TY_FN_BASE  = 0x100000                  ; fn-ptr(S) = TY_FN_BASE + S
+
+; Built-in scalar types (class :type)
+let void : type = 1
+let bool : type = 2
+let u8   : type = 3
+let i8   : type = 4
+let u16  : type = 5
+let i16  : type = 6
+let u32  : type = 7
+let i32  : type = 8
+let u64  : type = 9
+let i64  : type = 10
+let ptr  : type = 11
+
+; Metadata tables for built-in types
+ghost ty_size[void]   = 0
+ghost ty_align[void]  = 1
+ghost ty_signed[void] = 0
+ghost ty_kind[void]   = TY_VOID
+
+ghost ty_size[bool]   = 1
+ghost ty_align[bool]  = 1
+ghost ty_signed[bool] = 0
+ghost ty_kind[bool]   = TY_INT
+
+ghost ty_size[u8]     = 1
+ghost ty_align[u8]    = 1
+ghost ty_signed[u8]   = 0
+ghost ty_kind[u8]     = TY_INT
+
+ghost ty_size[i8]     = 1
+ghost ty_align[i8]    = 1
+ghost ty_signed[i8]   = 1
+ghost ty_kind[i8]     = TY_INT
+
+ghost ty_size[u16]    = 2
+ghost ty_align[u16]   = 2
+ghost ty_signed[u16]  = 0
+ghost ty_kind[u16]    = TY_INT
+
+ghost ty_size[i16]    = 2
+ghost ty_align[i16]   = 2
+ghost ty_signed[i16]  = 1
+ghost ty_kind[i16]    = TY_INT
+
+ghost ty_size[u32]    = 4
+ghost ty_align[u32]   = 4
+ghost ty_signed[u32]  = 0
+ghost ty_kind[u32]    = TY_INT
+
+ghost ty_size[i32]    = 4
+ghost ty_align[i32]   = 4
+ghost ty_signed[i32]  = 1
+ghost ty_kind[i32]    = TY_INT
+
+ghost ty_size[u64]    = 8
+ghost ty_align[u64]   = 8
+ghost ty_signed[u64]  = 0
+ghost ty_kind[u64]    = TY_INT
+
+ghost ty_size[i64]    = 8
+ghost ty_align[i64]   = 8
+ghost ty_signed[i64]  = 1
+ghost ty_kind[i64]    = TY_INT
+
+ghost ty_size[ptr]    = 8
+ghost ty_align[ptr]   = 8
+ghost ty_signed[ptr]  = 0
+ghost ty_kind[ptr]    = TY_PTR
+
+; Global ID allocators (ghost memory counters)
+ghost ty_next[0]   = 64
+ghost fld_next[0]  = 1
+ghost vtag_next[0] = 1
+ghost bf_next[0]   = 1
+ghost sig_next[0]  = 1
+ghost tr_next[0]   = 1
+ghost meth_next[0] = 1
+ghost imp_next[0]  = 1
+
+; Active block cursors
+ghost st_cur[0]  = 0
+ghost en_cur[0]  = 0
+ghost bf_cur[0]  = 0
+ghost pk_cur[0]  = 0
+ghost in_cur[0]  = 0
+ghost tr_cur[0]  = 0
+ghost imp_tr[0]  = 0
+
+; Type-expression evaluator: evaluates `T`, `*T`, `**T`, or `Sig` into `ty_res[0]`.
+@says "evaluate a type syntax form into ghost ty_res[0], ty_res_sz[0], ty_res_al[0]"
+rule ty.eval t:type
+    ghost ty_res[0]    = t
+    ghost ty_res_sz[0] = ty_size[t]
+    ghost ty_res_al[0] = ty_align[t]
+end
+rule ty.eval * t:type
+    ghost ty_res[0]    = t + TY_PTR_STEP
+    ghost ty_res_sz[0] = 8
+    ghost ty_res_al[0] = 8
+end
+rule ty.eval * * t:type
+    ghost ty_res[0]    = t + (TY_PTR_STEP * 2)
+    ghost ty_res_sz[0] = 8
+    ghost ty_res_al[0] = 8
+end
+rule ty.eval s:sig
+    ghost ty_res[0]    = TY_FN_BASE + s
+    ghost ty_res_sz[0] = 8
+    ghost ty_res_al[0] = 8
+end
+
+; ============================================================================
+; 2. Flow-sensitive TAL register type tracking (ghost registers)
+; ============================================================================
+; Each Lira register `r0`..`r6`, `s0`..`s4` has a corresponding ghost register
+; `rt_r0`..`rt_s4`. Because Fiat automatically forgets all ghost registers at
+; every label, register type claims never leak unsoundly across control joins.
+
+@says "set the flow-sensitive ghost type of a Lira register"
+rule rt.set "r0", t => ghost rt_r0 = t
+rule rt.set "r1", t => ghost rt_r1 = t
+rule rt.set "r2", t => ghost rt_r2 = t
+rule rt.set "r3", t => ghost rt_r3 = t
+rule rt.set "r4", t => ghost rt_r4 = t
+rule rt.set "r5", t => ghost rt_r5 = t
+rule rt.set "r6", t => ghost rt_r6 = t
+rule rt.set "s0", t => ghost rt_s0 = t
+rule rt.set "s1", t => ghost rt_s1 = t
+rule rt.set "s2", t => ghost rt_s2 = t
+rule rt.set "s3", t => ghost rt_s3 = t
+rule rt.set "s4", t => ghost rt_s4 = t
+
+@says "forget the flow-sensitive ghost type of a Lira register"
+rule rt.forget "r0" => ghost rt_r0 = ?
+rule rt.forget "r1" => ghost rt_r1 = ?
+rule rt.forget "r2" => ghost rt_r2 = ?
+rule rt.forget "r3" => ghost rt_r3 = ?
+rule rt.forget "r4" => ghost rt_r4 = ?
+rule rt.forget "r5" => ghost rt_r5 = ?
+rule rt.forget "r6" => ghost rt_r6 = ?
+rule rt.forget "s0" => ghost rt_s0 = ?
+rule rt.forget "s1" => ghost rt_s1 = ?
+rule rt.forget "s2" => ghost rt_s2 = ?
+rule rt.forget "s3" => ghost rt_s3 = ?
+rule rt.forget "s4" => ghost rt_s4 = ?
+
+@says "forget all volatile registers (r0..r6) across a call boundary"
+rule rt.forget_vol
+    ghost rt_r0 = ?
+    ghost rt_r1 = ?
+    ghost rt_r2 = ?
+    ghost rt_r3 = ?
+    ghost rt_r4 = ?
+    ghost rt_r5 = ?
+    ghost rt_r6 = ?
+end
+
+@says "read a register's current ghost type into ghost rt_got[0] (and rt_ok[0] = 0/1)"
+rule rt.read "r0"
+    if known(rt_r0)
+        ghost rt_ok[0]  = 1
+        ghost rt_got[0] = rt_r0
+    else
+        ghost rt_ok[0]  = 0
+        ghost rt_got[0] = 0
+    end
+end
+rule rt.read "r1"
+    if known(rt_r1)
+        ghost rt_ok[0]  = 1
+        ghost rt_got[0] = rt_r1
+    else
+        ghost rt_ok[0]  = 0
+        ghost rt_got[0] = 0
+    end
+end
+rule rt.read "r2"
+    if known(rt_r2)
+        ghost rt_ok[0]  = 1
+        ghost rt_got[0] = rt_r2
+    else
+        ghost rt_ok[0]  = 0
+        ghost rt_got[0] = 0
+    end
+end
+rule rt.read "r3"
+    if known(rt_r3)
+        ghost rt_ok[0]  = 1
+        ghost rt_got[0] = rt_r3
+    else
+        ghost rt_ok[0]  = 0
+        ghost rt_got[0] = 0
+    end
+end
+rule rt.read "r4"
+    if known(rt_r4)
+        ghost rt_ok[0]  = 1
+        ghost rt_got[0] = rt_r4
+    else
+        ghost rt_ok[0]  = 0
+        ghost rt_got[0] = 0
+    end
+end
+rule rt.read "r5"
+    if known(rt_r5)
+        ghost rt_ok[0]  = 1
+        ghost rt_got[0] = rt_r5
+    else
+        ghost rt_ok[0]  = 0
+        ghost rt_got[0] = 0
+    end
+end
+rule rt.read "r6"
+    if known(rt_r6)
+        ghost rt_ok[0]  = 1
+        ghost rt_got[0] = rt_r6
+    else
+        ghost rt_ok[0]  = 0
+        ghost rt_got[0] = 0
+    end
+end
+rule rt.read "s0"
+    if known(rt_s0)
+        ghost rt_ok[0]  = 1
+        ghost rt_got[0] = rt_s0
+    else
+        ghost rt_ok[0]  = 0
+        ghost rt_got[0] = 0
+    end
+end
+rule rt.read "s1"
+    if known(rt_s1)
+        ghost rt_ok[0]  = 1
+        ghost rt_got[0] = rt_s1
+    else
+        ghost rt_ok[0]  = 0
+        ghost rt_got[0] = 0
+    end
+end
+rule rt.read "s2"
+    if known(rt_s2)
+        ghost rt_ok[0]  = 1
+        ghost rt_got[0] = rt_s2
+    else
+        ghost rt_ok[0]  = 0
+        ghost rt_got[0] = 0
+    end
+end
+rule rt.read "s3"
+    if known(rt_s3)
+        ghost rt_ok[0]  = 1
+        ghost rt_got[0] = rt_s3
+    else
+        ghost rt_ok[0]  = 0
+        ghost rt_got[0] = 0
+    end
+end
+rule rt.read "s4"
+    if known(rt_s4)
+        ghost rt_ok[0]  = 1
+        ghost rt_got[0] = rt_s4
+    else
+        ghost rt_ok[0]  = 0
+        ghost rt_got[0] = 0
+    end
+end
+
+@says "assert that type `got` is assignable to `want` (exact match, or any pointer -> *void/ptr)"
+rule rt.compat got, want
+    let .is_p = (got >= TY_PTR_STEP) & (got < TY_FN_BASE)
+    let .is_p2 = .is_p | (got == ptr)
+    let .wild = (want == (void + TY_PTR_STEP)) | (want == ptr)
+    let .ok = (got == want) | (.wild & .is_p2)
+    assert .ok, "register type mismatch"
+end
+
+@says "assert that register r has a known ghost type compatible with `want`"
+rule rt.check r:reg, want
+    rt.read r
+    assert rt_ok[0] == 1, "register type unknown here (establish with 'as')"
+    rt.compat rt_got[0], want
+end
+
+@says "establish a flow-sensitive type claim on register r"
+rule as r:reg, ty
+    ty.eval ty
+    rt.set r, ty_res[0]
+end
+
+@says "typed register move: copies both value and ghost register type"
+rule mov.t d:reg, s:reg
+    rt.read s
+    mov d, s
+    if rt_ok[0] == 1
+        rt.set d, rt_got[0]
+    else
+        rt.forget d
+    end
+end
+
+@says "typed address load of a label with explicit type claim"
+rule lea.t d:reg, lbl, ty
+    lea d, lbl
+    ty.eval ty
+    rt.set d, ty_res[0]
+end
+
+@says "typed constant load into register r"
+rule set.t d:reg, val, ty
+    set d, val
+    ty.eval ty
+    rt.set d, ty_res[0]
+end
+
+; ============================================================================
+; 3. Portable typed load/store helpers (1, 2, 4, 8 bytes + sign extension)
+; ============================================================================
+
+@says "pick a scratch register distinct from a and b, run 16-bit load [b+off] into d"
+rule ld2.raw d:reg, b:reg, off
+    if (d != r6) & (b != r6)
+        push r6
+        ld1 r6, [b + off + 1]
+        shl r6, 8
+        ld1 d, [b + off]
+        or d, r6
+        pop r6
+    else
+        if (d != r5) & (b != r5)
+            push r5
+            ld1 r5, [b + off + 1]
+            shl r5, 8
+            ld1 d, [b + off]
+            or d, r5
+            pop r5
+        else
+            push r4
+            ld1 r4, [b + off + 1]
+            shl r4, 8
+            ld1 d, [b + off]
+            or d, r4
+            pop r4
+        end
+    end
+end
+
+@says "portable 16-bit little-endian store of s to [b+off]"
+rule st2.raw b:reg, off, s:reg
+    if (b != r6) & (s != r6)
+        push r6
+        mov r6, s
+        st1 [b + off], r6
+        shr r6, 8
+        st1 [b + off + 1], r6
+        pop r6
+    else
+        if (b != r5) & (s != r5)
+            push r5
+            mov r5, s
+            st1 [b + off], r5
+            shr r5, 8
+            st1 [b + off + 1], r5
+            pop r5
+        else
+            push r4
+            mov r4, s
+            st1 [b + off], r4
+            shr r4, 8
+            st1 [b + off + 1], r4
+            pop r4
+        end
+    end
+end
+
+@says "emit typed load of type tid from [b + off] into d"
+rule load.tid d:reg, b:reg, off, tid
+    if tid >= TY_PTR_STEP
+        ld d, [b + off]
+    else
+        let .sz = ty_size[tid]
+        let .sg = ty_signed[tid]
+        if .sz == 8
+            ld d, [b + off]
+        else
+            if .sz == 4
+                ld4 d, [b + off]
+                if .sg == 1
+                    shl d, 32
+                    sar d, 32
+                end
+            else
+                if .sz == 2
+                    ld2.raw d, b, off
+                    if .sg == 1
+                        shl d, 48
+                        sar d, 48
+                    end
+                else
+                    assert .sz == 1, "cannot load non-scalar type directly into a register"
+                    ld1 d, [b + off]
+                    if .sg == 1
+                        shl d, 56
+                        sar d, 56
+                    end
+                end
+            end
+        end
+    end
+end
+
+@says "emit typed store of s (type tid) to [b + off]"
+rule store.tid b:reg, off, s:reg, tid
+    if tid >= TY_PTR_STEP
+        st [b + off], s
+    else
+        let .sz = ty_size[tid]
+        if .sz == 8
+            st [b + off], s
+        else
+            if .sz == 4
+                st4 [b + off], s
+            else
+                if .sz == 2
+                    st2.raw b, off, s
+                else
+                    assert .sz == 1, "cannot store non-scalar type directly from a register"
+                    st1 [b + off], s
+                end
+            end
+        end
+    end
+end
+
+; ============================================================================
+; 4. Structs, Fields, Typed Access & Static Initializers
+; ============================================================================
+
+@says "declare a struct type with automatic natural alignment and tail padding"
+rule
+    struct name
+    body...
+    struct.end
+=>
+    assert st_cur[0] == 0, "nested struct definitions are not allowed"
+    let name : type = ty_next[0]
+    ghost ty_next[0] = name + 1
+    ghost ty_kind[name]   = TY_STRUCT
+    ghost ty_signed[name] = 0
+    ghost st_cur[0]   = name
+    ghost st_off[0]   = 0
+    ghost st_align[0] = 1
+    body...
+    let .a = st_align[0]
+    let .sz = (st_off[0] + .a - 1) & ~(.a - 1)
+    ghost ty_size[name]  = .sz
+    ghost ty_align[name] = .a
+    ghost st_cur[0] = 0
+end
+
+@says "internal helper: add a field with given type ID, size, and alignment to the active struct"
+rule field.add f, tid, sz, al
+    assert st_cur[0] != 0, "field outside struct"
+    assert sz > 0, "field cannot have zero-sized type"
+    let .off = (st_off[0] + al - 1) & ~(al - 1)
+    let f : field = fld_next[0]
+    ghost fld_next[0]  = f + 1
+    ghost fld_owner[f] = st_cur[0]
+    ghost fld_off[f]   = .off
+    ghost fld_type[f]  = tid
+    ghost fld_size[f]  = sz
+    ghost fld_align[f] = al
+    ghost fld_len[f]   = 0
+    ghost st_off[0]    = .off + sz
+    if al > st_align[0]
+        ghost st_align[0] = al
+    end
+end
+
+@says "declare a struct field of any scalar, struct, enum, pointer, or signature type"
+rule field f :: ty
+    ty.eval ty
+    field.add f, ty_res[0], ty_res_sz[0], ty_res_al[0]
+end
+
+@says "declare a struct field of fixed array type T[N]"
+rule field f :: t:type [ n ]
+    assert n > 0, "array field length must be positive"
+    let .esz = ty_size[t]
+    let .eal = ty_align[t]
+    field.add f, t, .esz * n, .eal
+    ghost fld_len[f]  = n
+    ghost fld_elem[f] = t
+end
+
+@says "typed field load: checks base is *Owner, loads with field width/sign, updates dst type"
+rule get d:reg, b:reg, f:field
+    assert fld_len[f] == 0, "use lea.f for array fields"
+    rt.check b, fld_owner[f] + TY_PTR_STEP
+    load.tid d, b, fld_off[f], fld_type[f]
+    rt.set d, fld_type[f]
+end
+
+@says "typed field store: checks base is *Owner and value matches field type"
+rule set b:reg, f:field, s:reg
+    assert fld_len[f] == 0, "cannot store directly to an array field"
+    rt.check b, fld_owner[f] + TY_PTR_STEP
+    rt.check s, fld_type[f]
+    store.tid b, fld_off[f], s, fld_type[f]
+end
+
+@says "address of a struct field: sets d = b + off(f) and types d as *FieldType"
+rule lea.f d:reg, b:reg, f:field
+    rt.check b, fld_owner[f] + TY_PTR_STEP
+    mov d, b
+    if fld_off[f] != 0
+        add d, fld_off[f]
+    end
+    rt.set d, fld_type[f] + TY_PTR_STEP
+end
+
+@says "scaled pointer advance: p = p + i * sizeof(*p), preserving p's pointer type"
+rule idx.ptr p:reg, i:reg
+    rt.read p
+    assert rt_ok[0] == 1, "idx.ptr requires a typed pointer register"
+    let .pt = rt_got[0]
+    assert (.pt >= TY_PTR_STEP) & (.pt < TY_FN_BASE), "idx.ptr requires a *T pointer"
+    let .elem = .pt - TY_PTR_STEP
+    let .esz = ty_size[.elem]
+    assert .esz > 0, "cannot index pointer to void/zero-sized type"
+    if .esz == 1
+        add p, i
+    else
+        if (p != r6) & (i != r6)
+            push r6
+            mov r6, i
+            mul r6, .esz
+            add p, r6
+            pop r6
+        else
+            if (p != r5) & (i != r5)
+                push r5
+                mov r5, i
+                mul r5, .esz
+                add p, r5
+                pop r5
+            else
+                push r4
+                mov r4, i
+                mul r4, .esz
+                add p, r4
+                pop r4
+            end
+        end
+    end
+    rt.set p, .pt
+end
+
+@says "checked static struct initializer block (auto-pads gaps and trailing bytes)"
+rule
+    init t:type
+    body...
+    init.end
+=>
+    assert ty_kind[t] == TY_STRUCT, "init requires a struct type"
+    assert in_cur[0] == 0, "nested init blocks are not allowed"
+    align ty_align[t]
+    ghost in_cur[0] = t
+    ghost in_off[0] = 0
+    body...
+    fill ty_size[t] - in_off[0]
+    ghost in_cur[0] = 0
+end
+
+@says "checked static struct initializer with aligned label (aligns to ty_align[t] before lbl:)"
+rule
+    init lbl :: t:type
+    body...
+    init.end
+=>
+    assert ty_kind[t] == TY_STRUCT, "init requires a struct type"
+    assert in_cur[0] == 0, "nested init blocks are not allowed"
+    align ty_align[t]
+lbl:
+    ghost in_cur[0] = t
+    ghost in_off[0] = 0
+    body...
+    fill ty_size[t] - in_off[0]
+    ghost in_cur[0] = 0
+end
+
+@says "emit one scalar/pointer/signature field inside an init block"
+rule init.set f:field, val
+    assert in_cur[0] != 0, "init.set outside init block"
+    assert fld_owner[f] == in_cur[0], "init.set field does not belong to struct"
+    assert fld_off[f] >= in_off[0], "init.set field out of order or duplicated"
+    fill fld_off[f] - in_off[0]
+    let .sz = fld_size[f]
+    assert (.sz == 1) | (.sz == 2) | (.sz == 4) | (.sz == 8), "init.set requires scalar/pointer field"
+    emit .sz, val
+    ghost in_off[0] = fld_off[f] + .sz
+end
+
+; ============================================================================
+; 5. Tagged Unions (Enums)
+; ============================================================================
+; Layout: u64 discriminant at offset 0; payload at offset 8 (8-byte aligned).
+
+@says "declare a tagged union (enum) type"
+rule
+    enum name
+    body...
+    enum.end
+=>
+    assert en_cur[0] == 0, "nested enum definitions are not allowed"
+    let name : type = ty_next[0]
+    ghost ty_next[0] = name + 1
+    ghost ty_kind[name]   = TY_ENUM
+    ghost ty_signed[name] = 0
+    ghost en_cur[0]  = name
+    ghost en_disc[0] = 0
+    ghost en_max[0]  = 0
+    body...
+    let .pay = (en_max[0] + 7) & ~7
+    ghost ty_size[name]  = 8 + .pay
+    ghost ty_align[name] = 8
+    ghost en_cur[0] = 0
+end
+
+@says "declare a unit enum variant (no payload)"
+rule tag v
+    tag v :: void
+end
+
+@says "declare an enum variant with a typed payload"
+rule tag v :: ty
+    assert en_cur[0] != 0, "tag outside enum"
+    ty.eval ty
+    let v : vtag = vtag_next[0]
+    ghost vtag_next[0]  = v + 1
+    ghost vtag_owner[v] = en_cur[0]
+    ghost vtag_disc[v]  = en_disc[0]
+    ghost vtag_type[v]  = ty_res[0]
+    ghost en_disc[0]    = en_disc[0] + 1
+    if ty_res_sz[0] > en_max[0]
+        ghost en_max[0] = ty_res_sz[0]
+    end
+end
+
+@says "load the u64 discriminant of a tagged union"
+rule enum.tag d:reg, b:reg, e:type
+    assert ty_kind[e] == TY_ENUM, "enum.tag requires an enum type"
+    rt.check b, e + TY_PTR_STEP
+    ld d, [b + 0]
+    rt.set d, u64
+end
+
+@says "set an enum to a unit variant (writes discriminant)"
+rule enum.set_unit b:reg, v:vtag
+    rt.check b, vtag_owner[v] + TY_PTR_STEP
+    assert vtag_type[v] == void, "enum.set_unit requires a unit variant"
+    if b != r6
+        push r6
+        set r6, vtag_disc[v]
+        st [b + 0], r6
+        pop r6
+    else
+        push r5
+        set r5, vtag_disc[v]
+        st [b + 0], r5
+        pop r5
+    end
+end
+
+@says "set an enum to a payload variant (writes discriminant and typed payload)"
+rule enum.set b:reg, v:vtag, s:reg
+    rt.check b, vtag_owner[v] + TY_PTR_STEP
+    rt.check s, vtag_type[v]
+    if (b != r6) & (s != r6)
+        push r6
+        set r6, vtag_disc[v]
+        st [b + 0], r6
+        pop r6
+    else
+        if (b != r5) & (s != r5)
+            push r5
+            set r5, vtag_disc[v]
+            st [b + 0], r5
+            pop r5
+        else
+            push r4
+            set r4, vtag_disc[v]
+            st [b + 0], r4
+            pop r4
+        end
+    end
+    store.tid b, 8, s, vtag_type[v]
+end
+
+@says "extract an enum variant's typed payload into d"
+rule enum.get d:reg, b:reg, v:vtag
+    rt.check b, vtag_owner[v] + TY_PTR_STEP
+    assert vtag_type[v] != void, "cannot extract payload from unit variant"
+    load.tid d, b, 8, vtag_type[v]
+    rt.set d, vtag_type[v]
+end
+
+; ============================================================================
+; 6. Bitfields & Compile-Time Packing
+; ============================================================================
+
+@says "declare a bitfield type backed by an unsigned integer (u8, u16, u32, or u64)"
+rule
+    bitfield name :: base:type
+    body...
+    bitfield.end
+=>
+    assert bf_cur[0] == 0, "nested bitfield definitions are not allowed"
+    assert (base == u8) | (base == u16) | (base == u32) | (base == u64), "bitfield base must be u8, u16, u32, or u64"
+    let name : type = ty_next[0]
+    ghost ty_next[0] = name + 1
+    ghost ty_kind[name]   = TY_BFIELD
+    ghost ty_size[name]   = ty_size[base]
+    ghost ty_align[name]  = ty_align[base]
+    ghost ty_signed[name] = 0
+    ghost bf_cur[0] = name
+    ghost bf_bit[0] = 0
+    ghost bf_max[0] = ty_size[base] * 8
+    body...
+    ghost bf_cur[0] = 0
+end
+
+@says "declare a contiguous bit slice of width w inside a bitfield"
+rule bits f :: w
+    assert bf_cur[0] != 0, "bits outside bitfield"
+    assert w >= 1, "bitfield width must be >= 1"
+    assert bf_bit[0] + w <= bf_max[0], "bitfield exceeds backing integer width"
+    let f : bfield = bf_next[0]
+    ghost bf_next[0]  = f + 1
+    ghost bf_owner[f] = bf_cur[0]
+    ghost bf_shift[f] = bf_bit[0]
+    ghost bf_width[f] = w
+    ghost bf_bit[0]   = bf_bit[0] + w
+end
+
+@says "begin packing a compile-time bitfield value"
+rule pack.start t:type
+    assert ty_kind[t] == TY_BFIELD, "pack.start requires a bitfield type"
+    ghost pk_cur[0] = t
+    ghost pk_val[0] = 0
+end
+
+@says "set one bit slice inside an active pack.start, checking unsigned bit range"
+rule pack.set f:bfield, val
+    assert pk_cur[0] != 0, "pack.set outside pack.start"
+    assert bf_owner[f] == pk_cur[0], "pack.set field does not belong to bitfield"
+    let .w = bf_width[f]
+    if .w < 64
+        assert (val >= 0) & (val < (1 << .w)), "bitfield value out of range for bit width"
+    end
+    ghost pk_val[0] = pk_val[0] | (val << bf_shift[f])
+end
+
+@says "emit the packed bitfield value as bytes"
+rule pack.emit
+    assert pk_cur[0] != 0, "pack.emit outside pack.start"
+    emit ty_size[pk_cur[0]], pk_val[0]
+    ghost pk_cur[0] = 0
+end
+
+@says "load the packed bitfield value into register d with type = bitfield"
+rule pack.into d:reg
+    assert pk_cur[0] != 0, "pack.into outside pack.start"
+    set d, pk_val[0]
+    rt.set d, pk_cur[0]
+    ghost pk_cur[0] = 0
+end
+
+@says "extract a bitfield slice from typed register s into d (typed u64)"
+rule bf.get d:reg, s:reg, f:bfield
+    rt.check s, bf_owner[f]
+    mov d, s
+    if bf_shift[f] > 0
+        shr d, bf_shift[f]
+    end
+    if bf_width[f] < 64
+        and d, (1 << bf_width[f]) - 1
+    end
+    rt.set d, u64
+end
+
+; ============================================================================
+; 7. Function Data Types (`sig`, `fn`, `call.t`, `callr.t`)
+; ============================================================================
+
+@says "declare a 0-argument function signature"
+rule sig name ( ) -> ret
+    let name : sig = sig_next[0]
+    ghost sig_next[0] = name + 1
+    ghost sig_argc[name] = 0
+    ty.eval ret
+    ghost sig_ret[name] = ty_res[0]
+end
+
+@says "declare a 1-argument function signature"
+rule sig name ( a0 ) -> ret
+    let name : sig = sig_next[0]
+    ghost sig_next[0] = name + 1
+    ghost sig_argc[name] = 1
+    ty.eval a0
+    ghost sig_a0[name] = ty_res[0]
+    ty.eval ret
+    ghost sig_ret[name] = ty_res[0]
+end
+
+@says "declare a 2-argument function signature"
+rule sig name ( a0, a1 ) -> ret
+    let name : sig = sig_next[0]
+    ghost sig_next[0] = name + 1
+    ghost sig_argc[name] = 2
+    ty.eval a0
+    ghost sig_a0[name] = ty_res[0]
+    ty.eval a1
+    ghost sig_a1[name] = ty_res[0]
+    ty.eval ret
+    ghost sig_ret[name] = ty_res[0]
+end
+
+@says "declare a 3-argument function signature"
+rule sig name ( a0, a1, a2 ) -> ret
+    let name : sig = sig_next[0]
+    ghost sig_next[0] = name + 1
+    ghost sig_argc[name] = 3
+    ty.eval a0
+    ghost sig_a0[name] = ty_res[0]
+    ty.eval a1
+    ghost sig_a1[name] = ty_res[0]
+    ty.eval a2
+    ghost sig_a2[name] = ty_res[0]
+    ty.eval ret
+    ghost sig_ret[name] = ty_res[0]
+end
+
+@says "declare a 4-argument function signature"
+rule sig name ( a0, a1, a2, a3 ) -> ret
+    let name : sig = sig_next[0]
+    ghost sig_next[0] = name + 1
+    ghost sig_argc[name] = 4
+    ty.eval a0
+    ghost sig_a0[name] = ty_res[0]
+    ty.eval a1
+    ghost sig_a1[name] = ty_res[0]
+    ty.eval a2
+    ghost sig_a2[name] = ty_res[0]
+    ty.eval a3
+    ghost sig_a3[name] = ty_res[0]
+    ty.eval ret
+    ghost sig_ret[name] = ty_res[0]
+end
+
+@says "initialize entry argument register types r0..r{argc-1} from signature s"
+rule sig.enter s
+    let .n = sig_argc[s]
+    if .n >= 1
+        rt.set r0, sig_a0[s]
+    end
+    if .n >= 2
+        rt.set r1, sig_a1[s]
+    end
+    if .n >= 3
+        rt.set r2, sig_a2[s]
+    end
+    if .n >= 4
+        rt.set r3, sig_a3[s]
+    end
+end
+
+@says "check caller argument registers r0..r{argc-1} against signature s"
+rule sig.check_args s
+    let .n = sig_argc[s]
+    if .n >= 1
+        rt.check r0, sig_a0[s]
+    end
+    if .n >= 2
+        rt.check r1, sig_a1[s]
+    end
+    if .n >= 3
+        rt.check r2, sig_a2[s]
+    end
+    if .n >= 4
+        rt.check r3, sig_a3[s]
+    end
+end
+
+@says "apply post-call register state for signature s: forget r0..r6, set r0 if non-void"
+rule sig.after_call s
+    rt.forget_vol
+    if sig_ret[s] != void
+        rt.set r0, sig_ret[s]
+    end
+end
+
+@says "define a typed Lira function: emits begin, records fn_sig, seeds argument register types"
+rule
+    fn name :: s:sig
+    body...
+    fn.end
+=>
+    align 4
+name:
+    ghost fn_sig[name] = s
+    begin
+    sig.enter s
+    body...
+end
+
+@says "signature-checked direct call to a function defined with fn"
+rule call.t f
+    let .s = last(fn_sig[f])
+    assert .s != 0, "call.t target was not defined with fn"
+    sig.check_args .s
+    call f
+    sig.after_call .s
+end
+
+@says "signature-checked indirect call through a typed function-pointer register"
+rule callr.t r:reg, s:sig
+    rt.check r, TY_FN_BASE + s
+    sig.check_args s
+    callr r
+    sig.after_call s
+end
+
+; ============================================================================
+; 8. Traits & Vtables (embedded `[obj + 0]` and fat-pointer dispatch)
+; ============================================================================
+
+@says "declare a trait (vtable interface)"
+rule
+    trait name
+    body...
+    trait.end
+=>
+    assert tr_cur[0] == 0, "nested trait definitions are not allowed"
+    let name : trait = tr_next[0]
+    ghost tr_next[0] = name + 1
+    ghost tr_n[name] = 0
+    ghost tr_cur[0]  = name
+    body...
+    ghost tr_cur[0]  = 0
+end
+
+@says "declare one method slot in the active trait"
+rule method m :: s:sig
+    assert tr_cur[0] != 0, "method outside trait"
+    let m : method = meth_next[0]
+    ghost meth_next[0]  = m + 1
+    ghost meth_owner[m] = tr_cur[0]
+    ghost meth_slot[m]  = tr_n[tr_cur[0]]
+    ghost meth_sig[m]   = s
+    ghost tr_n[tr_cur[0]] = tr_n[tr_cur[0]] + 1
+end
+
+@says "recursively emit vtable slots [i..n), asserting every trait method was bound"
+rule impl.emit_slots id, i, n
+| i < n
+    let .k = (id << 16) | i
+    assert known(imp_fn[.k]), "missing trait method in impl"
+    emit 8, imp_fn[.k]
+    impl.emit_slots id, i + 1, n
+|
+end
+
+@says "implement a trait for a type, emitting a named static vtable"
+rule
+    impl tr:trait "for" ty:type, vlbl
+    body...
+    impl.end
+=>
+    assert imp_tr[0] == 0, "nested impl blocks are not allowed"
+    let .id = imp_next[0]
+    ghost imp_next[0] = .id + 1
+    ghost imp_id[0] = .id
+    ghost imp_tr[0] = tr
+    body...
+    align 8
+vlbl:
+    ghost vtab_addr[(tr << 32) | ty] = vlbl
+    impl.emit_slots .id, 0, tr_n[tr]
+    ghost imp_tr[0] = 0
+end
+
+@says "implement a trait for a type, emitting an anonymous static vtable (query via lea.vtab)"
+rule
+    impl tr:trait "for" ty:type
+    body...
+    impl.end
+=>
+    assert imp_tr[0] == 0, "nested impl blocks are not allowed"
+    let .id = imp_next[0]
+    ghost imp_next[0] = .id + 1
+    ghost imp_id[0] = .id
+    ghost imp_tr[0] = tr
+    body...
+    align 8
+    ghost vtab_addr[(tr << 32) | ty] = $
+    impl.emit_slots .id, 0, tr_n[tr]
+    ghost imp_tr[0] = 0
+end
+
+@says "bind a trait method to a concrete function, asserting signature equality"
+rule bind m:method = f
+    assert imp_tr[0] != 0, "bind outside impl"
+    assert meth_owner[m] == imp_tr[0], "bind method does not belong to trait"
+    let .fs = last(fn_sig[f])
+    assert .fs != 0, "bind target was not defined with fn"
+    assert .fs == meth_sig[m], "bound function signature does not match trait method"
+    let .k = (imp_id[0] << 16) | meth_slot[m]
+    assert !known(imp_fn[.k]), "trait method bound twice in impl"
+    ghost imp_fn[.k] = f
+end
+
+@says "load the static vtable address for (trait, type) into register d"
+rule lea.vtab d:reg, tr:trait, ty:type
+    let .a = last(vtab_addr[(tr << 32) | ty])
+    assert .a != 0, "no impl found for trait and type"
+    set d, .a
+    rt.set d, ptr
+end
+
+@says "embedded-vtable virtual call: loads vtable from [r0 + 0], dispatches slot"
+rule vcall "r0", m:method
+    let .s = meth_sig[m]
+    sig.check_args .s
+    ld r6, [r0 + 0]
+    ld r6, [r6 + meth_slot[m] * 8]
+    callr r6
+    sig.after_call .s
+end
+
+@says "fat-pointer virtual call: r0 = data pointer, vreg = vtable pointer"
+rule vcall.fat "r0", vreg:reg, m:method
+    let .s = meth_sig[m]
+    sig.check_args .s
+    ld r6, [vreg + meth_slot[m] * 8]
+    callr r6
+    sig.after_call .s
+end
+
+; ============================================================================
+; 9. First-Class `:op` Combinators
+; ============================================================================
+
+let op.add : op = 1
+let op.sub : op = 2
+let op.mul : op = 3
+let op.and : op = 4
+let op.or  : op = 5
+let op.xor : op = 6
+let op.min : op = 7
+let op.max : op = 8
+
+ghost op_ident[op.add] = 0
+ghost op_ident[op.sub] = 0
+ghost op_ident[op.mul] = 1
+ghost op_ident[op.and] = -1
+ghost op_ident[op.or]  = 0
+ghost op_ident[op.xor] = 0
+ghost op_ident[op.min] = 0x7FFFFFFFFFFFFFFF
+ghost op_ident[op.max] = -0x7FFFFFFFFFFFFFFF - 1
+
+@says "apply a first-class :op value to registers d = op(d, s)"
+rule apply o:op, d:reg, s:reg
+    if o == op.add
+        add d, s
+    else
+        if o == op.sub
+            sub d, s
+        else
+            if o == op.mul
+                mul d, s
+            else
+                if o == op.and
+                    and d, s
+                else
+                    if o == op.or
+                        or d, s
+                    else
+                        if o == op.xor
+                            xor d, s
+                        else
+                            if o == op.min
+                                jle d, s, .keep
+                                mov d, s
+                            .keep:
+                            else
+                                assert o == op.max, "unknown :op value"
+                                jge d, s, .keep2
+                                mov d, s
+                            .keep2:
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+@says "generic 64-bit array reduction: dst = fold(o, ident[o], base[0..count)); dst/base/count must not alias r4..r6"
+rule reduce o:op, dst:reg, base:reg, count:reg
+    assert (dst != r4) & (dst != r5) & (dst != r6), "reduce dst cannot be r4, r5, or r6"
+    assert (base != r4) & (base != r5) & (base != r6), "reduce base cannot be r4, r5, or r6"
+    assert (count != r4) & (count != r5) & (count != r6), "reduce count cannot be r4, r5, or r6"
+    assert (dst != base) & (dst != count), "reduce dst must be distinct from base and count"
+    push r4
+    push r5
+    push r6
+    set dst, op_ident[o]
+    mov r5, base
+    mov r4, count
+.loop:
+    jeq r4, 0, .done
+    ld r6, [r5 + 0]
+    apply o, dst, r6
+    add r5, 8
+    sub r4, 1
+    jmp .loop
+.done:
+    pop r6
+    pop r5
+    pop r4
+    rt.set dst, i64
+end

@@ -50,3 +50,7 @@ Recurring pitfalls and their recoveries. Read before starting work; add an entry
 - **Later rules win (`SPEC.md` §3.2): write general `v` forms before typed `:reg` forms.** Putting `rule add d:reg, v` after `rule add d:reg, s:reg` shadows the register form because a `:reg` name is also an expression.
   - Do: always declare the untyped immediate rule first and the `:reg`-constrained rule second.
   - Learned during Wave 4 (`lib/lira-wasm.fi`).
+
+- **In rule patterns, `x : y` is parsed identically to `x:y` (capture `x` of class `y`).** Because spaces only separate tokens in Fiat's lexer, writing `rule field f : ty` captures `f` with class `ty` instead of matching a literal `:` separator followed by `ty`.
+  - Do: use `::` (two colons) or `,` as literal separators between two captures in rule patterns (e.g. `rule field f :: ty`).
+  - Learned while building `lib/types.fi` (`#24`).
