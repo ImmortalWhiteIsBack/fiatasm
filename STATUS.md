@@ -13,7 +13,7 @@ Single source of truth for what is true of the codebase right now. Update this f
 | Post-M2. Fold `lab.py` into `fiat0.c` | **done** | `--trace`, `--why`, `--listing`, `--provenance`, `--coverage`, `--stats`, `@` annotations, `--names`, `--probe`, and `--session` cell memo folded into `seed/fiat0.c`; `seed/lab.py` retired |
 | M4. Real instruction sets | **done** | `tools/lint.py` enforces `@from` on `lib/{x64,a64,wasm}.fi`; `spikes/isa_diff.py` verifies 108 x86-64 forms and 73 AArch64 forms against `as`/`aarch64-linux-gnu-as` (0 diffs), invalid-operand rejection, and `tools/dis.py` round-trip |
 | M5. Formats (ELF segments/reloc, DWARF, Mach-O) | **Linux ELF + DWARF done** | `lib/elf-seg.fi` (R/RX/RW `PT_LOAD` + real `.bss`), `lib/elf-obj.fi` (`ET_REL` `.o` linked with `gcc`/`aarch64-linux-gnu-gcc`), `--provenance-note`, `--dwarf` (DWARF v4 `.debug_line`/`.debug_info`/`.debug_abbrev` verified with `readelf` and `addr2line`); Mach-O (`#5`) awaits owner decision |
-| M6a. Overlays & search | pending | Parallel after M3 (`#7`) |
+| M6a. Overlays & search | **done** | `--with` byte-identical across `fiat0`, `fiat-x64`, `fiat-a64`; `tools/search.py` finds planted improvements with `@for`/`@tested` and rejects broken/worse candidates (`spikes/search_check.py`) |
 | M6b. Translation & disassembly | pending | Parallel after M3 (`#8`) |
 | M6. Library (`libfiat`) | **done** | `src/libfiat-{x64,a64}.fi` (position-independent Lira blobs) + `src/libfiat.c` (`include/fiat.h`, `DEV_DIR`, `DEV_TRACE`); `spikes/libfiat_test.c` builds `src/fiat-x64.fi` purely from memory (byte-identical to `build/fiat-x64`), runs 10,000 builds with ~8 KiB RSS delta, and passes on x86-64 and AArch64 |
 | M7. Resident engine & live trace | **next** | Unblocked by M6 (`#9`) |
