@@ -10,13 +10,16 @@ The repository includes a root [`.exrc`](../../.exrc) that adds `editors/vim` to
 
 - **Vim** (`~/.vimrc`):
   ```vim
+  syntax on
+  filetype plugin indent on
   set exrc secure
   ```
+  (On macOS, creating `~/.vimrc` disables `defaults.vim`, so `syntax on` and `filetype plugin indent on` must be listed explicitly. Classic Vim only reads `.exrc` from the current working directory; use the package symlink below if you often launch `vim` from subdirectories.)
 - **Neovim >= 0.9** (`~/.config/nvim/init.lua`):
   ```lua
   vim.o.exrc = true
   ```
-  (Neovim prompts once to trust `.exrc` via `:trust`, and also detects it when opening files from subdirectories.)
+  (Neovim enables syntax/filetype by default, prompts once to trust `.exrc` via `:trust`, and searches parent directories upward from subdirectories.)
 
 ### Manual `runtimepath`
 
@@ -50,6 +53,31 @@ Plug 'yrashk/fiatasm', { 'rtp': 'editors/vim' }
   ft = "fiat",
 }
 ```
+
+## Verification & troubleshooting
+
+Run from the `fiatasm` root directory to check your Vim setup:
+
+```sh
+f=$(mktemp); vim --not-a-term -c 'call writefile(["exrc=" . &exrc, "syntax_on=" . exists("g:syntax_on"), "rtp_fiat=" . (stridx(&rtp,"editors/vim")>=0), "ft=" . &ft, "syn=" . synIDattr(synID(20,1,1),"name"), "err=" . v:errmsg], "'"$f"'")' -c 'qall!' src/lex.fi >/dev/null 2>&1; cat "$f"; rm -f "$f"
+```
+
+Expected output:
+
+```text
+exrc=1
+syntax_on=1
+rtp_fiat=1
+ft=fiat
+syn=fiatLabel
+err=
+```
+
+- `exrc=0` – add `set exrc secure` to `~/.vimrc` (or install via package/plugin manager).
+- `syntax_on=0` – add `syntax on` and `filetype plugin indent on` to `~/.vimrc`.
+- `rtp_fiat=0` – launch `vim` from the `fiatasm` root (or install globally).
+
+You can also run the automated test suite with `python3 spikes/vim_check.py`.
 
 ## LSP (optional)
 
