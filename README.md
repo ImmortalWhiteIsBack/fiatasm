@@ -39,7 +39,7 @@ Fiat emits binary AIR 2.5 for macOS 13+. The example adds two float buffers elem
 
 ```sh
 make fiat0
-build/fiat0 spikes/air.fi build/vector_add.air
+build/fiat0 examples/air/vector_add.fi build/vector_add.air
 xcrun --sdk macosx metal -target air64-apple-macosx13.0 build/vector_add.air -o build/vector_add.metallib
 ```
 

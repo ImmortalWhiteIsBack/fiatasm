@@ -10,7 +10,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FIAT0 = ROOT / "build/fiat0"
-EXAMPLE = ROOT / "spikes/air.fi"
+EXAMPLES = ROOT / "examples/air"
+EXAMPLE = EXAMPLES / "vector_add.fi"
 TRIPLE = "air64_v25-apple-macosx13.0.0"
 METAL = ["xcrun", "--sdk", "macosx", "metal"]
 INT_OPS = "add sub mul udiv sdiv urem srem shl lshr ashr and or xor".split()
@@ -227,7 +228,7 @@ def check_limits(host, directory):
 
 
 def check_rejections(host, directory):
-    source = EXAMPLE.read_text().split('include "../lib/air.fi"\n', 1)[1]
+    source = EXAMPLE.read_text().split('include "../../lib/air.fi"\n', 1)[1]
     failures = (
         ("air.fadd sum, a, b", "air.add sum, a, b"),
         ("air.store output, air.tid, sum", "air.store left, air.tid, sum"),
@@ -251,7 +252,7 @@ def check_rejections(host, directory):
             assert run.returncode and b"assert" in run.stderr, (candidate, assembler, run.stderr)
 
 
-def check_llvm(llvm_bin, vector, operations, directory):
+def check_llvm(llvm_bin, vector, axpy, operations, directory):
     def compare(binary, signature, instructions):
         reference = directory / f"{binary.stem}.reference.bc"
         body = "\n  ".join([*instructions, "ret void"])
@@ -268,9 +269,9 @@ def check_llvm(llvm_bin, vector, operations, directory):
             f"%{name}.ptr = getelementptr {type_name}, ptr addrspace(1) %{buffer_name}, i64 %{name}.index",
         ]
 
-    def load(name, type_name, buffer_name):
+    def load(name, type_name, buffer_name, index="%tid"):
         return [
-            *address(name, type_name, buffer_name),
+            *address(name, type_name, buffer_name, index),
             f"%{name} = load {type_name}, ptr addrspace(1) %{name}.ptr, align 4",
         ]
 
@@ -291,6 +292,19 @@ def check_llvm(llvm_bin, vector, operations, directory):
             *store("out", "float", "output", "%sum"),
         ],
     )
+    compare(
+        axpy,
+        "@axpy(ptr addrspace(1) %x, ptr addrspace(1) %y, ptr addrspace(1) %alpha, "
+        "ptr addrspace(1) %output, i32 %tid)",
+        [
+            *load("scale", "float", "alpha", "0"),
+            *load("x_elem", "float", "x"),
+            *load("y_elem", "float", "y"),
+            "%scaled = fmul float %scale, %x_elem",
+            "%result = fadd float %scaled, %y_elem",
+            *store("out", "float", "output", "%result"),
+        ],
+    )
     body = [
         *load("ia", "i32", "ints"),
         *load("fa", "float", "floats"),
@@ -303,14 +317,14 @@ def check_llvm(llvm_bin, vector, operations, directory):
     for op in FLOAT_OPS:
         body.extend([f"%{op} = {op} float %fa, 0.5", *store(op, "float", "floats", f"%{op}")])
     compare(operations, "@operations(ptr addrspace(1) %ints, ptr addrspace(1) %floats, i32 %tid)", body)
-    print("AIR: LLVM matched vector_add and all 18 scalar operations with zero IR differences")
+    print("AIR: LLVM matched vector_add, axpy and all 18 scalar operations with zero IR differences")
 
 
 def metal_tool(name):
     return subprocess.check_output([*METAL, f"-print-prog-name={name}"], text=True).strip()
 
 
-def check_metal(vector, operations, directory, run_gpu):
+def check_metal(vector, axpy, operations, directory, run_gpu):
     def disassemble(binary):
         return subprocess.check_output(
             [*METAL, "-x", "ir", "-target", TRIPLE, "-S", "-emit-llvm", binary, "-o", "-"],
@@ -324,18 +338,21 @@ def check_metal(vector, operations, directory, run_gpu):
     for op in [*INT_OPS, *FLOAT_OPS]:
         assert f" = {op} {'float' if op in FLOAT_OPS else 'i32'} " in ir, op
 
-    library = directory / "vector_add.metallib"
+    validator = metal_tool("metal-validate")
+    libraries = {}
+    for binary in (vector, axpy):
+        library = binary.with_suffix(".metallib")
+        subprocess.run([*METAL, "-target", "air64-apple-macosx13.0", binary, "-o", library], check=True)
+        subprocess.run([validator, library], check=True)
+        libraries[binary.stem] = library
     archive = directory / "vector_add.binary.metallib"
     config = directory / "vector_add.mtlp-json"
     config.write_text(json.dumps({"pipelines": {
         "compute_pipelines": [{"compute_function": "vector_add"}],
     }}))
-    subprocess.run([*METAL, "-target", "air64-apple-macosx13.0", vector, "-o", library], check=True)
-    validator = metal_tool("metal-validate")
-    subprocess.run([validator, library], check=True)
     subprocess.run([
         metal_tool("metal-tt"), "-target", "air64-apple-macosx13.0", "-arch", "applegpu_g13g",
-        "-o", archive, config, library,
+        "-o", archive, config, libraries["vector_add"],
     ], check=True)
     subprocess.run([validator, archive], check=True)
     architectures = subprocess.check_output([metal_tool("metal-lipo"), archive, "-archs"], text=True)
@@ -346,10 +363,11 @@ def check_metal(vector, operations, directory, run_gpu):
         runner = directory / "air_gpu"
         subprocess.run([
             "xcrun", "--sdk", "macosx", "clang", "-fobjc-arc", "-Wall", "-Wextra",
-            "-framework", "Foundation", "-framework", "Metal", ROOT / "spikes/air_gpu.m",
+            "-framework", "Foundation", "-framework", "Metal", EXAMPLES / "run.m",
             "-o", runner,
         ], check=True)
-        subprocess.run([runner, library], check=True)
+        for name, library in libraries.items():
+            subprocess.run([runner, name, library], check=True)
 
 
 def main():
@@ -369,14 +387,21 @@ def main():
         ])
         assert not constants
         assert [entry[0] for entry in instructions] == [3, 43, 20, 3, 43, 20, 2, 3, 43, 44]
+        axpy = directory / "axpy.air"
+        instructions, constants = check_module(assemble(host, EXAMPLES / "axpy.fi", axpy), "axpy", [
+            ("x", 5, "air.read"), ("y", 5, "air.read"), ("alpha", 5, "air.read"),
+            ("output", 5, "air.read_write"),
+        ])
+        assert constants == [[1, 1], [4, 0]]
+        assert [entry[0] for entry in instructions] == [3, 43, 20, 3, 43, 20, 3, 43, 20, 2, 2, 3, 43, 44]
         operations = check_operations(host, directory)
         check_limits(host, directory)
         check_rejections(host, directory)
         print("AIR: checked bitcode, ABI, scalar operations, limits, rejection and byte identity")
         if options.llvm_bin:
-            check_llvm(options.llvm_bin, vector, operations, directory)
+            check_llvm(options.llvm_bin, vector, axpy, operations, directory)
         if options.metal or options.gpu:
-            check_metal(vector, operations, directory, options.gpu)
+            check_metal(vector, axpy, operations, directory, options.gpu)
 
 
 if __name__ == "__main__":
