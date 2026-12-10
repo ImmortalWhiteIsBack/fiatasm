@@ -75,6 +75,10 @@ Issues in `yrashk/fiatasm` are the coordination bus between agent sessions (mode
 - **Finished:** update `STATUS.md`, verify `make check` ends `ALL GREEN`, close the issue with a concise summary (and commit SHAs), and remove `status:claimed` (`gh issue edit N --remove-label status:claimed`).
 - **Not finished:** post a handover comment (current state, branch/commit, what you learned, exact next concrete step, and answer *what would have made this faster?*), then remove `status:claimed` so another agent can pick it up immediately.
 
+## ISA contributions
+
+When adding missing instruction coverage to an existing ISA or adding a new target/host ISA, follow [`docs/ISA_PROTOCOL.md`](docs/ISA_PROTOCOL.md) end-to-end and deliver the work as a Pull Request using [`.github/pull_request_template.md`](.github/pull_request_template.md). Structured coverage manifests live in `docs/isa/*.json` and are checked against `lib/*.fi` by `python3 tools/isa_coverage.py --check` (run automatically by `make lint` and `make check`). Use `python3 tools/isa_coverage.py --missing [isa]` to pick missing coverage work and `--extract FILE` to scaffold a manifest for a new ISA.
+
 ## Clean artifacts and attribution
 
 - Use repository-relative paths in docs, issues, PRs and commit messages. Replace machine-local absolute paths before publishing.

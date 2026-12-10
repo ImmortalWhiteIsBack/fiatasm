@@ -1,0 +1,182 @@
+{
+  "isa": "rv64",
+  "name": "RISC-V 64-bit (RV64IM)",
+  "kind": "host",
+  "library": "lib/rv64.fi",
+  "lira_library": "lib/lira-rv64.fi",
+  "internal_prefixes": [
+    "rv."
+  ],
+  "internal_rules": [],
+  "oracle": {
+    "tool": "qemu-riscv64-static + Unicorn RV64 + Z3 SMT prover",
+    "spike": "spikes/semantics.py",
+    "dis_roundtrip": false,
+    "semantics_spike": "spikes/semantics.py",
+    "smt_prover": "tools/prove.py --arch rv64"
+  },
+  "manuals": [
+    {
+      "id": "riscv-unpriv",
+      "title": "The RISC-V Instruction Set Manual, Volume I: Unprivileged ISA",
+      "revision": "Version 20191213 (and 20240411)",
+      "url": "https://riscv.org/technical/specifications/"
+    }
+  ],
+  "register_classes": {
+    "implemented": {
+      "reg": "64-bit integer registers (x0..x31)"
+    },
+    "missing": [
+      "freg (floating-point registers f0..f31 for RV64F/D)",
+      "vreg (vector registers v0..v31 for RVV 1.0)"
+    ]
+  },
+  "families": [
+    {
+      "id": "rv64i-alu-shifts",
+      "name": "RV64I integer ALU, shifts and upper immediates",
+      "manual_ref": "riscv-unpriv: §2.4 & §5.2 Integer Computational Instructions",
+      "status": "partial",
+      "implemented": [
+        "add",
+        "sub",
+        "and",
+        "or",
+        "xor",
+        "slt",
+        "sltu",
+        "sll",
+        "srl",
+        "sra",
+        "addi",
+        "andi",
+        "ori",
+        "xori",
+        "slti",
+        "sltiu",
+        "slli",
+        "srli",
+        "srai",
+        "lui",
+        "auipc",
+        "li",
+        "nop"
+      ],
+      "missing": [
+        "32-bit word ops (addw, subw, addiw, sllw, srlw, sraw, slliw, srliw, sraiw)"
+      ]
+    },
+    {
+      "id": "rv64i-loads-stores",
+      "name": "RV64I loads and stores",
+      "manual_ref": "riscv-unpriv: §2.6 & §5.3 Load and Store Instructions",
+      "status": "complete",
+      "implemented": [
+        "lb",
+        "lbu",
+        "lh",
+        "lhu",
+        "lw",
+        "lwu",
+        "ld",
+        "sb",
+        "sh",
+        "sw",
+        "sd"
+      ],
+      "missing": []
+    },
+    {
+      "id": "rv64i-control-system",
+      "name": "RV64I branches, jumps and system calls",
+      "manual_ref": "riscv-unpriv: §2.5 Control Transfer & §2.8 Environment Call",
+      "status": "partial",
+      "implemented": [
+        "jal",
+        "jalr",
+        "beq",
+        "bne",
+        "blt",
+        "bge",
+        "bltu",
+        "bgeu",
+        "ecall"
+      ],
+      "missing": [
+        "ebreak",
+        "fence",
+        "fence.i (Zifencei)",
+        "CSR instructions (Zicsr: csrrw/csrrs/csrrc)"
+      ]
+    },
+    {
+      "id": "rv64m",
+      "name": "M extension – integer multiply and divide",
+      "manual_ref": "riscv-unpriv: §7 M Standard Extension for Integer Multiplication and Division",
+      "status": "partial",
+      "implemented": [
+        "mul",
+        "div",
+        "divu",
+        "rem",
+        "remu"
+      ],
+      "missing": [
+        "mulh",
+        "mulhsu",
+        "mulhu",
+        "mulw",
+        "divw",
+        "divuw",
+        "remw",
+        "remuw"
+      ]
+    },
+    {
+      "id": "rv64a",
+      "name": "A extension – atomic instructions",
+      "manual_ref": "riscv-unpriv: §8 A Standard Extension for Atomic Instructions",
+      "status": "missing",
+      "implemented": [],
+      "missing": [
+        "lr.w/sc.w, lr.d/sc.d",
+        "amoswap/amoadd/amoxor/amoand/amoor/amomin/amomax (.w/.d)"
+      ]
+    },
+    {
+      "id": "rv64fd",
+      "name": "F / D extensions – single- and double-precision floating-point",
+      "manual_ref": "riscv-unpriv: §11–§12 F & D Standard Extensions",
+      "status": "missing",
+      "implemented": [],
+      "missing": [
+        "f0..f31 register class",
+        "flw/fsw, fld/fsd",
+        "fadd/fsub/fmul/fdiv/fsqrt/fmadd (.s/.d)",
+        "feq/flt/fle, fcvt.*, fmv.*"
+      ]
+    },
+    {
+      "id": "rv64c",
+      "name": "C extension – compressed 16-bit instructions",
+      "manual_ref": "riscv-unpriv: §16 C Standard Extension for Compressed Instructions",
+      "status": "missing",
+      "implemented": [],
+      "missing": [
+        "c.addi/c.li/c.mv/c.add, c.ld/c.sd/c.ldsp/c.sdsp, c.j/c.jr/c.beqz/c.bnez"
+      ]
+    },
+    {
+      "id": "rv64b-v",
+      "name": "Bitmanip (Zba/Zbb/Zbc/Zbs) and Vector (RVV 1.0)",
+      "manual_ref": "riscv-unpriv: Bitmanip & Vector Extensions",
+      "status": "missing",
+      "implemented": [],
+      "missing": [
+        "Zba (sh1add/sh2add/sh3add), Zbb (clz/ctz/cpop/andn/orn/xnor/rol/ror/rev8)",
+        "RVV 1.0 (vsetvli, vle*/vse*, vadd/vmul/vfmacc)"
+      ]
+    }
+  ]
+}

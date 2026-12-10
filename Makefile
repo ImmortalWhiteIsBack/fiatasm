@@ -141,6 +141,7 @@ observe: build/fiat0 build/fiat-x64
 	python3 spikes/$@.py
 lint:
 	python3 tools/lint.py
+	python3 tools/isa_coverage.py --check
 isa: build/fiat0
 	python3 spikes/isa_diff.py
 elfcheck: build/fiat0 build/fiat-x64

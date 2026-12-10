@@ -1,0 +1,132 @@
+{
+  "isa": "ebpf",
+  "name": "Linux eBPF (RFC 9669)",
+  "kind": "target",
+  "library": "lib/ebpf.fi",
+  "lira_library": null,
+  "internal_prefixes": [
+    "bpf."
+  ],
+  "internal_rules": [],
+  "oracle": {
+    "tool": "RFC 9669 byte decoder + reference eBPF VM + EM_BPF ELF64 check",
+    "spike": "spikes/wave3_check.py",
+    "dis_roundtrip": false,
+    "semantics_spike": null,
+    "smt_prover": null
+  },
+  "manuals": [
+    {
+      "id": "rfc-9669",
+      "title": "RFC 9669: BPF Instruction Set Architecture (ISA)",
+      "revision": "October 2024",
+      "url": "https://www.rfc-editor.org/rfc/rfc9669.html"
+    }
+  ],
+  "register_classes": {
+    "implemented": {
+      "reg": "64-bit eBPF registers (r0..r10; r10 is read-only frame pointer)"
+    },
+    "missing": []
+  },
+  "families": [
+    {
+      "id": "alu64",
+      "name": "64-bit ALU instructions (BPF_ALU64)",
+      "manual_ref": "rfc-9669: §4.1 Arithmetic Instructions",
+      "status": "partial",
+      "implemented": [
+        "add",
+        "sub",
+        "mul",
+        "div",
+        "or",
+        "and",
+        "lsh",
+        "rsh",
+        "neg",
+        "mod",
+        "xor",
+        "mov",
+        "arsh"
+      ],
+      "missing": [
+        "sdiv / smod (off=1 signed division/modulo)",
+        "movsx (sign-extending register moves off=8/16/32)"
+      ]
+    },
+    {
+      "id": "alu32",
+      "name": "32-bit ALU instructions (BPF_ALU)",
+      "manual_ref": "rfc-9669: §4.1 Arithmetic Instructions",
+      "status": "partial",
+      "implemented": [
+        "add32",
+        "sub32",
+        "mov32"
+      ],
+      "missing": [
+        "mul32",
+        "div32",
+        "or32",
+        "and32",
+        "lsh32",
+        "rsh32",
+        "neg32",
+        "mod32",
+        "xor32",
+        "arsh32",
+        "byte-swap instructions (le16/le32/le64, be16/be32/be64, bswap16/32/64)"
+      ]
+    },
+    {
+      "id": "load-store",
+      "name": "64-bit immediate load and memory load/store (LDDW, LDX, STX)",
+      "manual_ref": "rfc-9669: §5 Load and Store Instructions",
+      "status": "partial",
+      "implemented": [
+        "lddw",
+        "ldxb",
+        "ldxh",
+        "ldxw",
+        "ldxdw",
+        "stxb",
+        "stxh",
+        "stxw",
+        "stxdw"
+      ],
+      "missing": [
+        "stb/sth/stw/stdw (store immediate to memory)",
+        "ldxsb/ldxsh/ldxsw (sign-extending loads)",
+        "atomic operations (BPF_ATOMIC: add, or, and, xor, xchg, cmpxchg)"
+      ]
+    },
+    {
+      "id": "jump-call-exit",
+      "name": "64-bit jumps, helper calls and exit (BPF_JMP)",
+      "manual_ref": "rfc-9669: §4.3 Jump Instructions",
+      "status": "partial",
+      "implemented": [
+        "ja",
+        "jeq",
+        "jgt",
+        "jge",
+        "jne",
+        "jsgt",
+        "jlt",
+        "jle",
+        "call",
+        "exit"
+      ],
+      "missing": [
+        "jset",
+        "jsge",
+        "jslt",
+        "jsle",
+        "32-bit jump class (BPF_JMP32: jeq32/jne32/jgt32/jge32/jlt32/jle32/jsgt32/jsge32/jslt32/jsle32/jset32)",
+        "ja32 (32-bit offset jump)",
+        "BPF-to-BPF pseudo calls (src=1)"
+      ]
+    }
+  ]
+}

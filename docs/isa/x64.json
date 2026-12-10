@@ -1,0 +1,293 @@
+{
+  "isa": "x64",
+  "name": "x86-64 (Intel 64 / AMD64)",
+  "kind": "host",
+  "library": "lib/x64.fi",
+  "lira_library": "lib/lira-x64.fi",
+  "internal_prefixes": [
+    "x."
+  ],
+  "internal_rules": [],
+  "oracle": {
+    "tool": "GNU as (--64, Intel syntax) + objdump",
+    "spike": "spikes/isa_diff.py",
+    "dis_roundtrip": true,
+    "semantics_spike": "spikes/semantics.py",
+    "smt_prover": "tools/prove.py --arch x64"
+  },
+  "manuals": [
+    {
+      "id": "intel-sdm",
+      "title": "Intel 64 and IA-32 Architectures Software Developer's Manual, Volumes 2A–2D (Instruction Set Reference)",
+      "revision": "Combined Volumes 2A–2D",
+      "url": "https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html"
+    },
+    {
+      "id": "amd-apm",
+      "title": "AMD64 Architecture Programmer's Manual, Volume 3 (General-Purpose and System Instructions) & Volume 4 (128-bit and 256-bit Media Instructions)",
+      "revision": "Rev 3.x / 4.x",
+      "url": "https://www.amd.com/en/search/documentation/hub.html"
+    }
+  ],
+  "register_classes": {
+    "implemented": {
+      "reg": "64-bit GPRs (rax..r15)",
+      "reg32": "32-bit GPRs (eax..r15d)",
+      "reg16": "16-bit GPRs (ax..r15w)",
+      "reg8": "8-bit GPRs with uniform REX (al..r15b)",
+      "xmm": "128-bit SSE/XMM registers (xmm0..xmm15)"
+    },
+    "missing": [
+      "ymm (256-bit AVX/AVX2 registers ymm0..ymm15)",
+      "zmm (512-bit AVX-512 registers zmm0..zmm31)",
+      "kreg (AVX-512 opmask registers k0..k7)",
+      "seg / cr / dr (segment, control and debug registers)"
+    ]
+  },
+  "families": [
+    {
+      "id": "gpr-data-movement",
+      "name": "GPR data movement, sign/zero extension and stack",
+      "manual_ref": "intel-sdm: Vol 2A–2B (MOV, MOVZX, MOVSX/MOVSXD, LEA, PUSH, POP, CDQ, CQO)",
+      "status": "partial",
+      "implemented": [
+        "mov",
+        "mov1",
+        "mov4",
+        "movzx",
+        "movzx1",
+        "movsx",
+        "lea",
+        "push",
+        "pop",
+        "cdq",
+        "cqo"
+      ],
+      "missing": [
+        "bswap",
+        "xlatb",
+        "movbe",
+        "cbw/cwde/cdqe",
+        "pushfq/popfq",
+        "string ops (rep movsb/stosb/cmpsb/scasb)"
+      ]
+    },
+    {
+      "id": "gpr-alu-mul-div",
+      "name": "GPR integer arithmetic, logic and multiply/divide",
+      "manual_ref": "intel-sdm: Vol 2A–2B (ADD, SUB, AND, OR, XOR, CMP, TEST, NEG, NOT, IMUL, DIV)",
+      "status": "partial",
+      "implemented": [
+        "add",
+        "sub",
+        "and",
+        "or",
+        "xor",
+        "cmp",
+        "test",
+        "neg",
+        "not",
+        "imul",
+        "div"
+      ],
+      "missing": [
+        "adc",
+        "sbb",
+        "inc",
+        "dec",
+        "mul (unsigned)",
+        "idiv (signed)",
+        "16-bit and 8-bit ALU forms",
+        "memory-destination ALU forms"
+      ]
+    },
+    {
+      "id": "shifts-rotates-bitops",
+      "name": "Shifts, rotates and bit manipulation",
+      "manual_ref": "intel-sdm: Vol 2A–2B (SHL, SHR, SAR, ROL, ROR, BT/BTS/BTR/BTC, BSF, BSR, POPCNT)",
+      "status": "partial",
+      "implemented": [
+        "shl",
+        "shr",
+        "sar",
+        "rol",
+        "ror",
+        "bt",
+        "bts",
+        "btr",
+        "btc",
+        "bsf",
+        "bsr",
+        "popcnt"
+      ],
+      "missing": [
+        "rcl",
+        "rcr",
+        "shld",
+        "shrd",
+        "lzcnt",
+        "tzcnt",
+        "BMI1 (andn, bextr, blsi, blsmsk, blsr)",
+        "BMI2 (bzhi, mulx, pdep, pext, rorx, sarx, shlx, shrx)"
+      ]
+    },
+    {
+      "id": "control-flow",
+      "name": "Branches, jumps, calls, returns and system calls",
+      "manual_ref": "intel-sdm: Vol 2A–2B (JMP, Jcc, CALL, RET, SYSCALL, NOP, UD2)",
+      "status": "partial",
+      "implemented": [
+        "jmp",
+        "jmp.short",
+        "jmp.near",
+        "je",
+        "jne",
+        "jl",
+        "jle",
+        "jg",
+        "jge",
+        "jb",
+        "jbe",
+        "ja",
+        "jae",
+        "js",
+        "jns",
+        "jo",
+        "jno",
+        "jp",
+        "jnp",
+        "call",
+        "ret",
+        "syscall",
+        "nop",
+        "ud2"
+      ],
+      "missing": [
+        "int / int3",
+        "endbr64",
+        "cpuid",
+        "rdtsc / rdtscp",
+        "indirect jmp/call through memory ([base + disp])"
+      ]
+    },
+    {
+      "id": "conditional-ops",
+      "name": "Conditional moves (CMOVcc) and byte sets (SETcc)",
+      "manual_ref": "intel-sdm: Vol 2A–2B (CMOVcc, SETcc)",
+      "status": "partial",
+      "implemented": [
+        "cmove",
+        "cmovne",
+        "cmovl",
+        "cmovle",
+        "cmovg",
+        "cmovge",
+        "cmovb",
+        "cmovbe",
+        "cmova",
+        "cmovae",
+        "sete",
+        "setne",
+        "setl",
+        "setle",
+        "setg",
+        "setge",
+        "setb",
+        "setbe",
+        "seta",
+        "setae"
+      ],
+      "missing": [
+        "cmovs/cmovns/cmovo/cmovno/cmovp/cmovnp",
+        "sets/setns/seto/setno/setp/setnp",
+        "32-bit cmovcc forms"
+      ]
+    },
+    {
+      "id": "atomics-fences",
+      "name": "Atomic read-modify-write and memory fences",
+      "manual_ref": "intel-sdm: Vol 2A–2B (XCHG, LOCK CMPXCHG, LOCK XADD, MFENCE, LFENCE, SFENCE)",
+      "status": "partial",
+      "implemented": [
+        "xchg",
+        "lock.cmpxchg",
+        "lock.xadd",
+        "mfence",
+        "lfence",
+        "sfence"
+      ],
+      "missing": [
+        "pause",
+        "cmpxchg16b",
+        "lock.add / lock.sub / lock.and / lock.or / lock.xor",
+        "32-bit atomic forms"
+      ]
+    },
+    {
+      "id": "sse-sse2",
+      "name": "SSE / SSE2 scalar and packed floating-point",
+      "manual_ref": "intel-sdm: Vol 2A–2B (MOVSD/SS/Q, ADD/SUB/MUL/DIV/SQRT/MIN/MAX SD/SS/PD, UCOMISD/SS, CVTSI2SD/CVTTSD2SI, ANDPD/ORPD/XORPD)",
+      "status": "partial",
+      "implemented": [
+        "movsd",
+        "movss",
+        "movq",
+        "addsd",
+        "subsd",
+        "mulsd",
+        "divsd",
+        "sqrtsd",
+        "minsd",
+        "maxsd",
+        "ucomisd",
+        "cvtsi2sd",
+        "cvttsd2si",
+        "addss",
+        "subss",
+        "mulss",
+        "divss",
+        "sqrtss",
+        "ucomiss",
+        "addpd",
+        "subpd",
+        "mulpd",
+        "divpd",
+        "andpd",
+        "orpd",
+        "xorpd"
+      ],
+      "missing": [
+        "movaps/movups/movapd/movupd/movdqa/movdqu",
+        "cvtsd2ss/cvtss2sd/cvtsi2ss/cvttss2si",
+        "packed integer SSE2 (padd*/psub*/pand/por/pxor/pshufd/pmul*)",
+        "SSE3 / SSSE3 / SSE4.1 / SSE4.2 (roundsd, pshufb, pmulld, crc32)"
+      ]
+    },
+    {
+      "id": "avx-avx2-fma",
+      "name": "VEX-encoded AVX / AVX2 / FMA3",
+      "manual_ref": "intel-sdm: Vol 2A–2C (VEX prefix, AVX/AVX2/FMA3)",
+      "status": "missing",
+      "implemented": [],
+      "missing": [
+        "VEX 2-byte and 3-byte prefix encoders",
+        "ymm0..ymm15 register class",
+        "vmovaps/vmovups/vmovdqu, vadd*/vsub*/vmul*/vdiv*",
+        "vfmadd*/vfmsub* (FMA3)",
+        "vzeroupper / vzeroall"
+      ]
+    },
+    {
+      "id": "avx512",
+      "name": "EVEX-encoded AVX-512 foundation",
+      "manual_ref": "intel-sdm: Vol 2A–2C (EVEX prefix, AVX-512F/VL/BW/DQ)",
+      "status": "missing",
+      "implemented": [],
+      "missing": [
+        "EVEX prefix encoder",
+        "zmm0..zmm31 and k0..k7 register classes",
+        "masked 512-bit vector arithmetic and loads/stores"
+      ]
+    }
+  ]
+}

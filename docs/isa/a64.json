@@ -1,0 +1,248 @@
+{
+  "isa": "a64",
+  "name": "AArch64 (ARMv8-A A64)",
+  "kind": "host",
+  "library": "lib/a64.fi",
+  "lira_library": "lib/lira-a64.fi",
+  "internal_prefixes": [
+    "a."
+  ],
+  "internal_rules": [],
+  "oracle": {
+    "tool": "aarch64-linux-gnu-as (.arch armv8.1-a) + aarch64-linux-gnu-objdump",
+    "spike": "spikes/isa_diff.py",
+    "dis_roundtrip": true,
+    "semantics_spike": "spikes/semantics.py",
+    "smt_prover": "tools/prove.py --arch a64"
+  },
+  "manuals": [
+    {
+      "id": "arm-arm",
+      "title": "Arm Architecture Reference Manual for A-profile architecture (A64 Base & SIMD/FP Instruction Sets)",
+      "revision": "ARM DDI 0487",
+      "url": "https://developer.arm.com/documentation/ddi0487/latest/"
+    }
+  ],
+  "register_classes": {
+    "implemented": {
+      "reg": "64-bit GPRs (x0..x30, xzr)",
+      "wreg": "32-bit GPRs (w0..w30, wzr)",
+      "freg": "64-bit scalar FP registers (d0..d31)",
+      "sreg": "32-bit scalar FP registers (f0..f31, avoiding Lira s0..s4 collision)"
+    },
+    "missing": [
+      "qreg / vreg (128-bit Advanced SIMD / NEON vector registers v0..v31 / q0..q31)",
+      "zreg / preg (SVE/SVE2 scalable vector and predicate registers z0..z31, p0..p15)"
+    ]
+  },
+  "families": [
+    {
+      "id": "gpr-data-processing",
+      "name": "GPR arithmetic, logical, shifts, bitfield and multiply/divide",
+      "manual_ref": "arm-arm: C6.2 Alphabetical list of A64 base instructions",
+      "status": "partial",
+      "implemented": [
+        "mov",
+        "add",
+        "sub",
+        "cmp",
+        "tst",
+        "and",
+        "and.imm",
+        "orr",
+        "orr.imm",
+        "eor",
+        "eor.imm",
+        "mvn",
+        "neg",
+        "lsl",
+        "lsr",
+        "asr",
+        "lslv",
+        "lsrv",
+        "asrv",
+        "rorv",
+        "mul",
+        "madd",
+        "msub",
+        "udiv",
+        "sdiv",
+        "clz",
+        "rbit",
+        "rev",
+        "ubfx",
+        "sbfx",
+        "bfi"
+      ],
+      "missing": [
+        "adds/subs/ands (flag-setting forms with explicit destination)",
+        "adc/adcs/sbc/sbcs",
+        "bic/orn/eon",
+        "smull/umull/smulh/umulh",
+        "rev16/rev32/cls/extr",
+        "movz/movk/movn explicit mnemonics",
+        "extended-register arithmetic (UXTB/SXTW shifted operands)"
+      ]
+    },
+    {
+      "id": "loads-stores",
+      "name": "Loads, stores, pairs and pre/post-indexed addressing",
+      "manual_ref": "arm-arm: C3.3 Loads and Stores",
+      "status": "partial",
+      "implemented": [
+        "ldr",
+        "str",
+        "ldr4",
+        "str4",
+        "ldrb",
+        "strb",
+        "ldrh",
+        "strh",
+        "ldrsb",
+        "ldrsh",
+        "ldrsw",
+        "ldp",
+        "stp",
+        "ldr.pre",
+        "ldr.post",
+        "str.pre",
+        "str.post",
+        "push",
+        "pop"
+      ],
+      "missing": [
+        "ldp/stp pre- and post-index forms",
+        "ldar/stlr (load-acquire / store-release)",
+        "ldxr/stxr/ldaxr/stlxr (exclusive pair)",
+        "prfm (prefetch)"
+      ]
+    },
+    {
+      "id": "control-flow-pc-rel",
+      "name": "Branches, PC-relative addressing, conditional select and system calls",
+      "manual_ref": "arm-arm: C3.1 Branches, Exception Generating and System Instructions",
+      "status": "partial",
+      "implemented": [
+        "adr",
+        "adrp",
+        "add.lo12",
+        "b",
+        "bl",
+        "br",
+        "blr",
+        "ret",
+        "cbz",
+        "cbnz",
+        "b.eq",
+        "b.ne",
+        "b.lt",
+        "b.le",
+        "b.gt",
+        "b.ge",
+        "b.lo",
+        "b.ls",
+        "b.hi",
+        "b.hs",
+        "b.mi",
+        "b.pl",
+        "b.vs",
+        "b.vc",
+        "csel.eq",
+        "csel.ne",
+        "csel.lt",
+        "csel.le",
+        "csel.gt",
+        "csel.ge",
+        "csel.lo",
+        "csel.hs",
+        "cset.eq",
+        "cset.ne",
+        "cset.lt",
+        "cset.le",
+        "cset.gt",
+        "cset.ge",
+        "cset.lo",
+        "cset.hs",
+        "svc",
+        "nop"
+      ],
+      "missing": [
+        "tbz/tbnz",
+        "csinc/csinv/csneg/cinc/cinv/cneg",
+        "ccmp/ccmn",
+        "brk/hlt/yield/wfe/wfi/isb/dsb",
+        "mrs/msr (system registers)"
+      ]
+    },
+    {
+      "id": "lse-atomics",
+      "name": "ARMv8.1-A LSE atomics and barriers",
+      "manual_ref": "arm-arm: C3.2.7 Atomic memory operations (FEAT_LSE)",
+      "status": "partial",
+      "implemented": [
+        "ldaddal",
+        "swpal",
+        "casal",
+        "dmb.ish"
+      ],
+      "missing": [
+        "ldadd/ldadda/ldaddl (non-AL ordering variants)",
+        "ldclr*/ldeor*/ldset*/ldsmax*/ldumax*",
+        "swp/swpa/swpl",
+        "cas/casa/casl/casp*",
+        "dmb.ishld/dmb.ishst/dmb.sy"
+      ]
+    },
+    {
+      "id": "scalar-fp",
+      "name": "Scalar IEEE 754 floating-point (double & single precision)",
+      "manual_ref": "arm-arm: C7.2 Alphabetical list of A64 SIMD and Floating-point instructions",
+      "status": "partial",
+      "implemented": [
+        "fmov",
+        "fldr",
+        "fstr",
+        "fadd",
+        "fsub",
+        "fmul",
+        "fdiv",
+        "fsqrt",
+        "fneg",
+        "fabs",
+        "fcmp",
+        "scvtf",
+        "fcvtzs"
+      ],
+      "missing": [
+        "fmadd/fmsub/fnmadd/fnmsub",
+        "fmin/fmax/fminnm/fmaxnm",
+        "fcsel",
+        "fcvt (f32 <-> f64), ucvtf, fcvtzu",
+        "frintn/frintm/frintp/frintz"
+      ]
+    },
+    {
+      "id": "neon-asimd",
+      "name": "Advanced SIMD (NEON 128-bit vector instructions)",
+      "manual_ref": "arm-arm: C3.5 / C7.2 Advanced SIMD",
+      "status": "missing",
+      "implemented": [],
+      "missing": [
+        "v0..v31 / q0..q31 vector register classes",
+        "ld1/st1, ldr/str q-reg",
+        "vector integer and FP arithmetic (add/sub/mul/fmla, tbl/uzp/zip/trn)"
+      ]
+    },
+    {
+      "id": "sve-sve2",
+      "name": "Scalable Vector Extension (SVE / SVE2)",
+      "manual_ref": "arm-arm: Arm A64 SVE Instruction Set Architecture",
+      "status": "missing",
+      "implemented": [],
+      "missing": [
+        "z0..z31 and p0..p15 register classes",
+        "whilelt/ptrue, ld1*/st1*, predicated arithmetic"
+      ]
+    }
+  ]
+}

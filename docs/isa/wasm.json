@@ -1,0 +1,224 @@
+{
+  "isa": "wasm",
+  "name": "WebAssembly 2.0 (wasm32)",
+  "kind": "host",
+  "library": "lib/wasm.fi",
+  "lira_library": "lib/lira-wasm.fi",
+  "internal_prefixes": [],
+  "internal_rules": [
+    "w.mem"
+  ],
+  "oracle": {
+    "tool": "Node.js V8 WebAssembly.validate + WebAssembly.instantiate",
+    "spike": "spikes/wave3_check.py",
+    "dis_roundtrip": false,
+    "semantics_spike": null,
+    "smt_prover": null
+  },
+  "manuals": [
+    {
+      "id": "wasm-2.0",
+      "title": "WebAssembly Core Specification, Version 2.0 (Binary Format §5)",
+      "revision": "W3C Candidate Recommendation 2.0",
+      "url": "https://www.w3.org/TR/wasm-core-2/"
+    }
+  ],
+  "register_classes": {
+    "implemented": {},
+    "missing": []
+  },
+  "families": [
+    {
+      "id": "binary-encoding-module",
+      "name": "Module header, sections, names and LEB128 integers",
+      "manual_ref": "wasm-2.0: §5.2 Values & §5.5 Modules",
+      "status": "complete",
+      "implemented": [
+        "wasm",
+        "section",
+        "name",
+        "uleb",
+        "sleb",
+        "sleb64"
+      ],
+      "missing": []
+    },
+    {
+      "id": "control-parametric",
+      "name": "Structured control flow and parametric instructions",
+      "manual_ref": "wasm-2.0: §5.4.1 Control Instructions & §5.4.3 Parametric Instructions",
+      "status": "complete",
+      "implemented": [
+        "unreachable",
+        "nop",
+        "block",
+        "loop",
+        "w.if",
+        "w.else",
+        "finish",
+        "br",
+        "br_if",
+        "br_table.hdr",
+        "w.return",
+        "w.call",
+        "call_indirect",
+        "drop",
+        "select"
+      ],
+      "missing": []
+    },
+    {
+      "id": "variables",
+      "name": "Local and global variable access",
+      "manual_ref": "wasm-2.0: §5.4.4 Variable Instructions",
+      "status": "complete",
+      "implemented": [
+        "local.get",
+        "local.set",
+        "local.tee",
+        "global.get",
+        "global.set"
+      ],
+      "missing": []
+    },
+    {
+      "id": "linear-memory",
+      "name": "Linear memory loads, stores, size and grow",
+      "manual_ref": "wasm-2.0: §5.4.6 Memory Instructions",
+      "status": "partial",
+      "implemented": [
+        "i32.load",
+        "i32.load8_s",
+        "i32.load8_u",
+        "i32.load16_s",
+        "i32.load16_u",
+        "i32.store",
+        "i32.store8",
+        "i64.load",
+        "i64.load8_u",
+        "i64.load32_u",
+        "i64.store",
+        "i64.store8",
+        "i64.store32",
+        "memory.size",
+        "memory.grow"
+      ],
+      "missing": [
+        "i32.store16",
+        "i64.load8_s / i64.load16_s / i64.load16_u / i64.load32_s / i64.store16",
+        "f32.load / f64.load / f32.store / f64.store",
+        "bulk memory ops (memory.copy, memory.fill, memory.init, data.drop)"
+      ]
+    },
+    {
+      "id": "i32-numeric",
+      "name": "32-bit integer numeric, bitwise and comparison ops",
+      "manual_ref": "wasm-2.0: §5.4.7 Numeric Instructions (i32)",
+      "status": "partial",
+      "implemented": [
+        "i32.const",
+        "i32.eqz",
+        "i32.eq",
+        "i32.ne",
+        "i32.lt_s",
+        "i32.lt_u",
+        "i32.gt_s",
+        "i32.gt_u",
+        "i32.le_s",
+        "i32.le_u",
+        "i32.ge_s",
+        "i32.ge_u",
+        "i32.clz",
+        "i32.ctz",
+        "i32.popcnt",
+        "i32.add",
+        "i32.sub",
+        "i32.mul",
+        "i32.div_s",
+        "i32.div_u",
+        "i32.rem_s",
+        "i32.rem_u",
+        "i32.and",
+        "i32.or",
+        "i32.xor",
+        "i32.shl",
+        "i32.shr_s",
+        "i32.shr_u",
+        "i32.rotl",
+        "i32.rotr",
+        "i32.wrap_i64"
+      ],
+      "missing": [
+        "i32.extend8_s / i32.extend16_s",
+        "i32.trunc_f32_s/u / i32.trunc_f64_s/u / i32.reinterpret_f32"
+      ]
+    },
+    {
+      "id": "i64-numeric",
+      "name": "64-bit integer numeric, bitwise and comparison ops",
+      "manual_ref": "wasm-2.0: §5.4.7 Numeric Instructions (i64)",
+      "status": "partial",
+      "implemented": [
+        "i64.const",
+        "i64.eqz",
+        "i64.eq",
+        "i64.ne",
+        "i64.lt_s",
+        "i64.lt_u",
+        "i64.gt_s",
+        "i64.gt_u",
+        "i64.le_s",
+        "i64.le_u",
+        "i64.ge_s",
+        "i64.ge_u",
+        "i64.clz",
+        "i64.ctz",
+        "i64.popcnt",
+        "i64.add",
+        "i64.sub",
+        "i64.mul",
+        "i64.div_s",
+        "i64.div_u",
+        "i64.rem_s",
+        "i64.rem_u",
+        "i64.and",
+        "i64.or",
+        "i64.xor",
+        "i64.shl",
+        "i64.shr_s",
+        "i64.shr_u",
+        "i64.rotl",
+        "i64.rotr",
+        "i64.extend_i32_s",
+        "i64.extend_i32_u"
+      ],
+      "missing": [
+        "i64.extend8_s / i64.extend16_s / i64.extend32_s",
+        "i64.trunc_f32_s/u / i64.trunc_f64_s/u / i64.reinterpret_f64"
+      ]
+    },
+    {
+      "id": "f32-f64-numeric",
+      "name": "IEEE 754 f32 and f64 floating-point instructions",
+      "manual_ref": "wasm-2.0: §5.4.7 Numeric Instructions (f32/f64)",
+      "status": "missing",
+      "implemented": [],
+      "missing": [
+        "f32.const / f64.const (note GROWTH.md G5 for literal floats)",
+        "f32/f64 comparisons, arithmetic, sqrt, min, max, conversions"
+      ]
+    },
+    {
+      "id": "tables-refs-simd",
+      "name": "Reference types, table instructions and 128-bit SIMD (v128)",
+      "manual_ref": "wasm-2.0: §5.4.2 Reference, §5.4.5 Table & §5.4.8 Vector Instructions",
+      "status": "missing",
+      "implemented": [],
+      "missing": [
+        "ref.null / ref.is_null / ref.func",
+        "table.get / table.set / table.size / table.grow / table.fill / table.copy",
+        "0xFD-prefixed v128 SIMD instructions"
+      ]
+    }
+  ]
+}
