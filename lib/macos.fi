@@ -1,0 +1,115 @@
+; macos.fi – macOS arm64 startup and device table over libSystem.
+;
+; Layer: Lira/AArch64 host adapter. LC_MAIN supplies argc in w0 and argv in x1.
+; x18 is reserved on Apple platforms. Device calls preserve x19..x23 and x28.
+; ctx and the libSystem bindings occupy disjoint regions of `macho.data`.
+; Call `macos.binds` at `macho.binds` to describe the import slots to dyld.
+
+include "dev.fi"
+
+let MACOS_READ  = 0
+let MACOS_WRITE = 8
+let MACOS_OPEN  = 16
+let MACOS_CLOSE = 24
+let MACOS_EXIT  = 32
+let MACOS_MMAP  = 40
+let MACOS_CTX   = 64
+let MACOS_ARGC  = 256                       ; past the device table and caller scratch
+let MACOS_ARGV  = 264
+
+@says "eager 64-bit pointer binds to libSystem (ordinal 1), starting at offset 0 in __DATA (segment 2)"
+rule macos.binds
+    emit 1, 0x11, 0x51, 0x72, 0
+    macho.bind "_read"
+    macho.bind "_write"
+    macho.bind "_open"
+    macho.bind "_close"
+    macho.bind "_exit"
+    macho.bind "_mmap"
+    emit 1, 0                               ; BIND_OPCODE_DONE
+end
+
+@says "load a libSystem pointer fixed up by dyld before LC_MAIN"
+rule macos.load d:reg, slot
+    adr d, macho.data
+    ldr d, [d + slot]
+end
+
+start:
+    lea ctx, macho.data + MACOS_CTX
+    st4 [ctx + MACOS_ARGC], r0               ; argc is a C int; high bytes are zero-initialized
+    st [ctx + MACOS_ARGV], r1
+
+    macos.load r0, MACOS_READ
+    st [ctx + 8*DEV_READ], r0
+    macos.load r0, MACOS_WRITE
+    st [ctx + 8*DEV_WRITE], r0
+    lea r0, dev.open
+    st [ctx + 8*DEV_OPEN], r0
+    lea r0, dev.close
+    st [ctx + 8*DEV_CLOSE], r0
+    macos.load r0, MACOS_EXIT
+    st [ctx + 8*DEV_EXIT], r0
+    lea r0, dev.arg
+    st [ctx + 8*DEV_ARG], r0
+    lea r0, dev.mem
+    st [ctx + 8*DEV_MEM], r0
+
+    call main
+    set r0, 0
+    dev DEV_EXIT
+
+; dev.open(path=r0, flags=r1) -> fd or -1. Preserves s0..s4.
+; SPEC §8 flags are 0 (read) or 0x241 (write, create, truncate).
+; Apple arm64 passes open's variadic mode on the stack (Writing ARM64 code
+; for Apple platforms, "Update code that passes arguments to variadic functions").
+dev.open:
+    begin
+    jeq r1, 0, .open
+    jne r1, 0x241, .bad_flags
+    set r1, 0x601                           ; Darwin O_WRONLY | O_CREAT | O_TRUNC
+.open:
+    set r2, 493                             ; 0755
+    push r2
+    macos.load t0, MACOS_OPEN
+    callr t0
+    pop r2
+    shl r0, 32                              ; sign-extend C int result to device word
+    sar r0, 32
+    return
+.bad_flags:
+    set r0, -1
+    return
+
+; dev.close(fd=r0) -> 0 or -1. Preserves s0..s4.
+dev.close:
+    begin
+    macos.load t0, MACOS_CLOSE
+    callr t0
+    shl r0, 32
+    sar r0, 32
+    return
+
+; dev.arg(i=r0) -> argv[i] or 0. Preserves s0..s4.
+dev.arg:
+    ld4 r1, [ctx + MACOS_ARGC]
+    jae r0, r1, .none
+    ld r1, [ctx + MACOS_ARGV]
+    shl r0, 3
+    add r0, r1
+    ld r0, [r0 + 0]
+    c.ret0
+.none:
+    set r0, 0
+    c.ret0
+
+; dev.mem(bytes=r0) -> zeroed page-aligned pointer or -1. Preserves s0..s4.
+dev.mem:
+    mov r1, r0
+    set r0, 0
+    set r2, 3                               ; PROT_READ | PROT_WRITE
+    set r3, 0x1002                          ; Darwin MAP_PRIVATE | MAP_ANON
+    set r4, -1
+    set r5, 0
+    macos.load t0, MACOS_MMAP
+    br t0                                   ; tail call returns directly to the device caller

@@ -1,0 +1,21 @@
+; fiat-macos-arm64.fi – Self-hosted Fiat assembler for Apple silicon macOS.
+;
+; Layer: Mach-O executable composition (AArch64 Lira, macOS devices and core).
+; __TEXT is RX, __DATA is RW, and __LINKEDIT is R. Startup initializes ctx;
+; its 16 device slots and the core's scratch state start zeroed in __DATA.
+; `make build/fiat-macos-arm64` assembles and ad hoc signs the image.
+
+include "../lib/lira-a64.fi"
+include "../lib/std.fi"
+include "../lib/macho.fi"
+include "../lib/macos.fi"
+include "main.fi"
+
+macho.text_end:
+align MACHO_PAGE
+macho.data:
+fill MACHO_PAGE
+macho.binds:
+macos.binds
+align 8
+macho.end:

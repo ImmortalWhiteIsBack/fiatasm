@@ -21,3 +21,9 @@ jobs:
           python3 -m pip install --break-system-packages -q unicorn
       - name: Run full check suite
         run: make check
+  macos-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run native check suite
+        run: make check

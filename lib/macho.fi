@@ -1,0 +1,60 @@
+; macho.fi – Dynamic, position-independent Mach-O executable for macOS arm64.
+;
+; Layer: format, based on Apple's mach-o/loader.h (mach_header_64,
+; segment_command_64, section_64, dyld_info_command and entry_point_command).
+; Include at the start of the file. Define `start` within `macho.text`, mark
+; `macho.text_end` before padding, then place `macho.data` (RW, 16 KiB aligned)
+; and `macho.binds` (R, 16 KiB aligned) in order. `macho.end` ends the bind stream
+; and the file. Bind slots are consecutive 8-byte pointers at `macho.data`.
+; The final image needs an ad hoc code signature before execution.
+
+let MACHO_BASE = 0x100000000                 ; __PAGEZERO reserves the low 4 GiB
+let MACHO_PAGE = 16384
+
+@says "emit LC_SEGMENT_64 with zero or one section; addresses are unslid"
+rule macho.segment name, addr, vmsize, off, size, prot, sections
+    emit 4, 0x19, 72 + 80*sections
+    emit 1, name
+    fill 16 - len(name)
+    emit 8, addr, vmsize, off, size
+    emit 4, prot, prot, sections, 0
+end
+
+@says "bind the next 8-byte slot to a symbol in the selected dylib"
+rule macho.bind name => emit 1, 0x40, name, 0, 0x90
+
+org MACHO_BASE
+
+; mach_header_64: MH_MAGIC_64, CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, MH_EXECUTE
+emit 4, 0xfeedfacf, 0x0100000c, 0, 2
+emit 4, 9, macho.commands_end - macho.commands, 0x200084, 0 ; MH_PIE | MH_TWOLEVEL | MH_DYLDLINK
+
+macho.commands:
+macho.segment "__PAGEZERO", 0, MACHO_BASE, 0, 0, 0, 0
+macho.segment "__TEXT", MACHO_BASE, macho.data - MACHO_BASE, 0, macho.data - MACHO_BASE, 5, 1
+    emit 1, "__text"
+    fill 10
+    emit 1, "__TEXT"
+    fill 10
+    emit 8, macho.text, macho.text_end - macho.text
+    emit 4, macho.text - MACHO_BASE, 2, 0, 0, 0x400, 0, 0, 0 ; S_ATTR_SOME_INSTRUCTIONS (inline literals)
+macho.segment "__DATA", macho.data, macho.binds - macho.data, macho.data - MACHO_BASE, macho.binds - macho.data, 3, 0
+macho.segment "__LINKEDIT", macho.binds, MACHO_PAGE, macho.binds - MACHO_BASE, macho.end - macho.binds, 1, 0
+
+emit 4, 0x80000022, 48                      ; LC_DYLD_INFO_ONLY (eager binds only)
+emit 4, 0, 0, macho.binds - MACHO_BASE, macho.end - macho.binds, 0, 0, 0, 0, 0, 0
+
+emit 4, 0x0e, 32, 12                        ; LC_LOAD_DYLINKER
+emit 1, "/usr/lib/dyld"
+fill 7
+emit 4, 0x32, 24, 1, 0x0b0000, 0x0b0000, 0 ; LC_BUILD_VERSION, macOS 11.0
+emit 4, 0x80000028, 24                      ; LC_MAIN, default stack size
+emit 8, start - MACHO_BASE, 0
+emit 4, 0x0c, 56, 24, 2, 0x10000, 0x10000    ; LC_LOAD_DYLIB, ordinal 1
+emit 1, "/usr/lib/libSystem.B.dylib"
+fill 6
+
+; Leave room for the LC_CODE_SIGNATURE command added by codesign.
+macho.commands_end:
+fill 16
+macho.text:

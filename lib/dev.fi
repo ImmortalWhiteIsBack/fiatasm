@@ -2,8 +2,8 @@
 ;
 ; Fiat never makes a system call directly. All I/O, arguments, memory
 ; allocation and tracing go through a table of C-ABI function pointers at `ctx`.
-; Standalone binaries populate this table in `linux.fi`; embedded hosts supply
-; their own `fiat_dev` struct.
+; Standalone binaries populate this table in `linux.fi` or `macos.fi`;
+; embedded hosts supply their own `fiat_dev` struct.
 ;
 ; ABI: slot order is append-only. Negative return values indicate errors.
 

@@ -111,7 +111,7 @@ Grow `x64.fi`, `a64.fi` into libraries worth using by hand.
 ### M5. Formats (parallel)
 - ELF with separate R, RX and RW segments and real bss (today: one RWX segment, bss faked by `bss_end`).
 - ELF relocatable objects, from k = 1 emits. Symbol and string tables: ghost memory.
-- Mach-O for Apple silicon. **Expect trouble:** arm64 macOS requires at least an ad hoc code signature, which means SHA-256 page hashes in the image; and executables go through libSystem rather than raw system calls. Spike before planning. `lira-a64.fi` uses x16/x17/x8 in the Linux way.
+- Mach-O for Apple silicon. Emit a dynamic executable with a libSystem device adapter and an ad hoc code signature. Check native conformance, signed byte identity across three self-hosted generations, and unsigned byte identity across Linux and macOS builders.
 - Provenance as an opt-in ELF note section; DWARF line tables from the same data.
 - **Gate:** output runs on each target; `readelf`/`otool` read it without complaint.
 

@@ -16,6 +16,25 @@ All three layers run inside Fiat. There is no external assembler or linker. To b
 
 Read in this order: `AGENTS.md`, `STATUS.md`, `SPEC.md`, `PLAN.md`, then `GROWTH.md` when PLAN reaches M3. Run `make check` first.
 
+## Apple silicon macOS
+
+```sh
+make build/fiat-macos-arm64
+./build/fiat-macos-arm64 input.fi output.bin
+make selfhost
+```
+
+The first build uses the C bootstrap. `make selfhost` then rebuilds Fiat twice with the native assembler and compares all three signed binaries byte for byte. The build uses macOS `codesign` for ad hoc signing. `make check` runs the native gate and compares Linux ELF output with the bootstrap.
+
+To assemble a Mach-O source directly, sign the output before running it. For example, the native assembler can rebuild itself with these commands.
+
+```sh
+./build/fiat-macos-arm64 src/fiat-macos-arm64.fi build/fiat-local
+codesign --force --sign - --timestamp=none --identifier fiatasm build/fiat-local
+```
+
+## Repository
+
 | Path | What |
 |---|---|
 | `SPEC.md` | The language, Lira, the devices, the library, the resident engine |
@@ -23,11 +42,12 @@ Read in this order: `AGENTS.md`, `STATUS.md`, `SPEC.md`, `PLAN.md`, then `GROWTH
 | `PLAN.md` | What exists, what is proven, milestones with gates, open decisions |
 | `GROWTH.md` | Beyond the plan: more CPUs, WebAssembly, GPUs, depth |
 | `AGENTS.md` | Working rules |
-| `src/` | **Self-hosted Fiat core in portable Lira** (`fiat-x64.fi`, `fiat-a64.fi`) |
+| `src/` | **Self-hosted Fiat core in portable Lira** with Linux x64, Linux AArch64 and macOS arm64 entry points |
 | `seed/fiat0.c` | **The C99 bootstrap & reference CLI.** Implements SPEC 1–6, 11–13 (`--trace`, `--why`, `--listing`, `--provenance`, `--coverage`, `--probe`, `--session`) |
 | `lib/x64.fi` `lib/a64.fi` | Native instruction subsets |
 | `lib/lira-x64.fi` `lib/lira-a64.fi` | Lira lowered to native |
 | `lib/dev.fi` `lib/linux.fi` `lib/elf.fi` `lib/std.fi` | Device slots, Linux startup, static ELF, helpers |
+| `lib/macos.fi` `lib/macho.fi` | Apple arm64 startup and devices, dynamic Mach-O executable format |
 | `lib/wasm.fi` | WebAssembly seed |
 | `include/fiat.h` | Library ABI |
 | `tools/dis.py` | Disassembler: the same rules, run backwards |

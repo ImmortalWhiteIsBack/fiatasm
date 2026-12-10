@@ -2,6 +2,7 @@
 
 Newest first. Date, what, why, what would change it.
 
+- 2026-12-10. Use one AArch64 Lira core on Linux and macOS. The Mach-O image binds libSystem at load time and the macOS adapter implements the existing device ABI. Use system `codesign` with a fixed identifier and no timestamp after assembly. Revisit an in-repo signer if a signed cross-build from Linux becomes a requirement.
 - 2026-12-10. Keep `lib/elf.fi` (single minimal segment) for the <= 32 KB self-hosted core binary and add `lib/elf-seg.fi` (page-aligned R/RX/RW `PT_LOAD` + real `.bss` + section headers) and `lib/elf-obj.fi` (relocatable `ET_REL` `.o` using ghost memory tables). Page-aligning three segments adds ~8 KB of zero padding, which would push `build/fiat-x64` (26.9 KB) over the 32 KB M2 budget.
 - 2026-12-10. Implement `--provenance-note` as an opt-in non-alloc `SHT_NOTE` (`.note.fiat.provenance`, owner `"FIAT"`, `n_type = 1`) appended after ELF64 assembly in `seed/fiat0.c`. Preserves all `PT_LOAD` segments and virtual addresses across `lib/elf.fi`, `lib/elf-seg.fi` and `lib/elf-obj.fi`.
 - 2026-12-10. Finish M1 → M2 self-hosting first (using `seed/lab.py` as the differential fuzz oracle for `src/fiat.fi`), then fold `--trace`/`--why`/`--listing`/`--provenance`/`--coverage` into `seed/fiat0.c` and retire `seed/lab.py`. Owner confirmed. Keeps `fiat0.c` a clean 1-to-1 blueprint during M1/M2 and leaves only two implementations (C bootstrap + self-hosted Lira) to maintain once M2 lands.

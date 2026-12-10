@@ -240,7 +240,7 @@ Data between code must be followed by `align 4` (`std.fi`) before AArch64 instru
 
 ## 8. Devices
 
-Fiat never makes a system call except through the **device table** at `ctx`: an array of C-ABI function pointers. Standalone, `linux.fi` fills it with system calls. Embedded, the host fills it with anything: an overlay of unsaved buffers, a sandbox, a recorder. That is how files, directories and arguments are virtual.
+Fiat accesses system services exclusively through the **device table** at `ctx`, an array of C-ABI function pointers. Standalone, `linux.fi` fills it with Linux syscall shims and `macos.fi` fills it with libSystem calls and Apple arm64 ABI shims. An embedded host can provide an overlay of unsaved buffers, a sandbox or a recorder.
 
 | Slot | Call | |
 |---|---|---|
@@ -262,7 +262,7 @@ Command line: `fiat IN OUT [ARG...]`. `arg(0)` in the language is the first ARG.
 
 `include/fiat.h` is the proposed ABI. Requirements:
 
-- The engine is one position-independent blob with one entry thunk per API function. The standalone program is the blob plus `linux.fi` plus `elf.fi`.
+- The engine is one position-independent blob with one entry thunk per API function. Standalone uses the blob with the host's device and executable-format libraries.
 - No globals. All state hangs off the engine. Engines are independent, so N threads use N engines.
 - Never calls `exit` after start-up: errors return.
 - All memory comes from `mem`.
