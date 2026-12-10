@@ -16,26 +16,33 @@ Finish Track B1 and merge (or green-check) it before starting Track B2. Any mach
 
 ---
 
-## 1a. Structured coverage manifests (`docs/isa/*.json`)
+## 1a. Formal ISA specification & coverage manifests (`docs/isa/*.json`)
 
-Every native ISA library in `lib/` has a machine-readable coverage manifest in `docs/isa/<isa>.json` (currently `x64`, `a64`, `rv64`, `wasm`, `ebpf`). Each manifest records:
+Every implemented ISA (`x64`, `a64`, `rv64`, `wasm`, `ebpf`) and planned target ISA (`spirv`, `tileir`, etc.) has a formal Schema v2 JSON manifest in `docs/isa/<isa>.json`, extracted directly from authoritative upstream machine-readable specifications via [`tools/extract_isa_spec.py`](../tools/extract_isa_spec.py):
 
-- **`manuals`**: authoritative architecture manuals with exact titles, revisions and official URLs.
-- **`oracle`**: black-box oracle tool, verification spike, `dis.py` round-trip flag, semantics spike and SMT prover command.
-- **`register_classes`**: implemented register classes (checked against `let <r> : <cls> = ...` in `lib/<isa>.fi`) and missing register classes.
-- **`families`**: manual-aligned instruction families with `status` (`complete` / `partial` / `missing`), `manual_ref`, `implemented` rule heads, and `missing` backlog items.
+- **x86-64** (`docs/isa/x64.json`): Intel XED (`intelxed/xed`, Apache-2.0)
+- **AArch64** (`docs/isa/a64.json`): Arm Machine Readable Architecture XML (`ISA_A64_xml_A_profile`)
+- **RISC-V 64** (`docs/isa/rv64.json`): RISC-V International (`riscv/riscv-opcodes`)
+- **WebAssembly 2.0** (`docs/isa/wasm.json`): W3C WebAssembly Core Specification (`WebAssembly/spec`)
+- **eBPF** (`docs/isa/ebpf.json`): IETF RFC 9669 (`rfc9669.txt`)
+- **SPIR-V** (`docs/isa/spirv.json`, planned): Khronos `SPIRV-Headers` (`spirv.core.grammar.json`)
+- **CUDA Tile IR** (`docs/isa/tileir.json`, planned): NVIDIA `cuda-tile` (`BytecodeOpcodes.td`)
 
-Use [`tools/isa_coverage.py`](../tools/isa_coverage.py) throughout the workflow:
+Each manifest records `schema_version: 2`, `status` (`implemented` / `planned`), `spec_source`, `manuals` (official titles, revisions, URLs), `oracle`, `register_classes`, `mnemonic_aliases` / `pseudo_rules`, and `families[].instructions` (the full formal instruction catalog per extension/family).
+
+Coverage is computed **dynamically** by intersecting `lib/<isa>.fi` against `docs/isa/<isa>.json` using [`tools/isa_coverage.py`](../tools/isa_coverage.py) (100% offline):
 
 ```sh
-python3 tools/isa_coverage.py                  # Markdown coverage summary across all ISAs
-python3 tools/isa_coverage.py --missing [isa]  # Actionable backlog of missing families/instructions
-python3 tools/isa_coverage.py --extract FILE   # Generate a starter JSON manifest from a .fi library
-python3 tools/isa_coverage.py --check          # Strict drift & schema check (run by `make lint` and `make check`)
-python3 tools/isa_coverage.py --json           # Machine-readable combined coverage report
+python3 tools/isa_coverage.py                         # Markdown summary across implemented & planned ISAs
+python3 tools/isa_coverage.py --detail <isa>          # Per-family coverage breakdown (%)
+python3 tools/isa_coverage.py --missing <isa>         # Formal missing mnemonics (supports --family, --limit)
+python3 tools/isa_coverage.py --forms <isa>           # Exact operand-form signatures extracted from lib/<isa>.fi
+python3 tools/isa_coverage.py --check                 # Strict offline schema & parity gate (run by `make lint`)
+python3 tools/isa_coverage.py --json                  # Machine-readable coverage + operand-form report
+python3 tools/extract_isa_spec.py --all               # Regenerate formal manifests from upstream specs
 ```
 
-`--check` enforces zero drift: every library in `tools/lint.py` must have a manifest, every public `rule` head in `lib/<isa>.fi` must appear in `families[].implemented`, every `implemented` entry must exist in `lib/<isa>.fi`, and `register_classes.implemented` must match the `.fi` file exactly.
+`--check` enforces zero drift: every library in `tools/lint.py` must have an `implemented` manifest, every public `rule` head in `lib/<isa>.fi` must map (directly, via `mnemonic_aliases`, or via `pseudo_rules`) to a formal instruction in `families[].instructions`, and `register_classes.implemented` must match `lib/<isa>.fi` exactly.
 
 ---
 
@@ -66,7 +73,7 @@ python3 tools/isa_coverage.py --json           # Machine-readable combined cover
    - Add new register classes (if needed) without colliding with Lira names.
    - Add encoding rules with `@from` and `@says`, ordering general immediate forms before register/memory forms.
    - Add explicit `assert` range/alignment checks and class-mismatch rejection rules.
-   - Update the file's top header comment and `docs/isa/<isa>.json` (move added items from `missing` to `implemented`, update family `status` and `register_classes`).
+   - Update the file's top header comment and `docs/isa/<isa>.json` (`register_classes` or `mnemonic_aliases` if new classes/aliases were added; family coverage percentages update automatically from `lib/<isa>.fi`).
 5. **Add differential oracle and negative tests.**
    - Add positive `(fiat_stmt, oracle_stmt)` pairs to `spikes/isa_diff.py` (for `x64`/`a64`) or the ISA's oracle spike (`spikes/wave3_check.py`, or a dedicated `spikes/<isa>_diff.py` wired into `Makefile` `CHECKS`).
    - Exercise boundary values: `0`, `1`, `-1`, min/max signed and unsigned immediates, high/extended registers (`r8`–`r15`, `x16`–`x30`, `x31`/`xzr`), special encodings (`rsp`/`rbp`/`r12`/`r13`), and PC-relative / label targets where applicable.
@@ -85,9 +92,9 @@ python3 tools/isa_coverage.py --json           # Machine-readable combined cover
    - Define register/type classes (`let ... : reg = ...`).
    - Write internal format helpers and public instruction rules, every rule carrying `@from` (and `@says` where non-obvious).
    - Use `|` arms (shortest first) for variable-length encodings or branch relaxation, and `assert` for range/alignment/validity invariants.
-3. **Register in `tools/lint.py` and create `docs/isa/<isa>.json`.**
+3. **Register in `tools/lint.py` and finalize `docs/isa/<isa>.json`.**
    - Append `lib/<isa>.fi` to `DEFAULT_FILES` in `tools/lint.py`.
-   - Generate a starter manifest with `python3 tools/isa_coverage.py --extract lib/<isa>.fi > docs/isa/<isa>.json`, then fill in authoritative `manuals` (with official URLs), `oracle`, `internal_prefixes`, `families` (grouping implemented rules and enumerating known missing extensions), and `register_classes.missing`.
+   - If a planned manifest already exists in `docs/isa/<isa>.json`, switch `status` from `"planned"` to `"implemented"`, set `library: "lib/<isa>.fi"`, and populate `register_classes.implemented` / `mnemonic_aliases`. Otherwise add an upstream extractor to `tools/extract_isa_spec.py` and run `python3 tools/extract_isa_spec.py <isa>`.
    - Verify `make lint` passes (both `tools/lint.py` and `tools/isa_coverage.py --check`).
 4. **Create oracle + execution spike (`spikes/<isa>_check.py`).**
    - Differential check: assemble every mnemonic and operand form with Fiat and the independent oracle, comparing disassembly or validated output (0 diffs).

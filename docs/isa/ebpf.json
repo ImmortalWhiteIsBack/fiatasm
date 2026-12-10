@@ -1,6 +1,8 @@
 {
+  "schema_version": 2,
   "isa": "ebpf",
   "name": "Linux eBPF (RFC 9669)",
+  "status": "implemented",
   "kind": "target",
   "library": "lib/ebpf.fi",
   "lira_library": null,
@@ -8,6 +10,13 @@
     "bpf."
   ],
   "internal_rules": [],
+  "pseudo_rules": [],
+  "mnemonic_aliases": {},
+  "spec_source": {
+    "extractor": "tools/extract_isa_spec.py ebpf",
+    "upstream": "https://www.rfc-editor.org/rfc/rfc9669.txt",
+    "revision": "RFC 9669 (October 2024)"
+  },
   "oracle": {
     "tool": "RFC 9669 byte decoder + reference eBPF VM + EM_BPF ELF64 check",
     "spike": "spikes/wave3_check.py",
@@ -32,100 +41,147 @@
   "families": [
     {
       "id": "alu64",
-      "name": "64-bit ALU instructions (BPF_ALU64)",
-      "manual_ref": "rfc-9669: §4.1 Arithmetic Instructions",
-      "status": "partial",
-      "implemented": [
+      "name": "64-bit ALU Instructions (BPF_ALU64)",
+      "extension": "ALU64",
+      "manual_ref": "rfc-9669: \u00a74.1",
+      "instructions": [
         "add",
-        "sub",
-        "mul",
-        "div",
-        "or",
         "and",
+        "arsh",
+        "div",
         "lsh",
-        "rsh",
-        "neg",
         "mod",
-        "xor",
         "mov",
-        "arsh"
-      ],
-      "missing": [
-        "sdiv / smod (off=1 signed division/modulo)",
-        "movsx (sign-extending register moves off=8/16/32)"
+        "movsx",
+        "mul",
+        "neg",
+        "or",
+        "rsh",
+        "sdiv",
+        "smod",
+        "sub",
+        "xor"
       ]
     },
     {
       "id": "alu32",
-      "name": "32-bit ALU instructions (BPF_ALU)",
-      "manual_ref": "rfc-9669: §4.1 Arithmetic Instructions",
-      "status": "partial",
-      "implemented": [
+      "name": "32-bit ALU Instructions (BPF_ALU)",
+      "extension": "ALU32",
+      "manual_ref": "rfc-9669: \u00a74.1",
+      "instructions": [
         "add32",
-        "sub32",
-        "mov32"
-      ],
-      "missing": [
-        "mul32",
-        "div32",
-        "or32",
         "and32",
-        "lsh32",
-        "rsh32",
-        "neg32",
-        "mod32",
-        "xor32",
         "arsh32",
-        "byte-swap instructions (le16/le32/le64, be16/be32/be64, bswap16/32/64)"
+        "div32",
+        "lsh32",
+        "mod32",
+        "mov32",
+        "movsx32",
+        "mul32",
+        "neg32",
+        "or32",
+        "rsh32",
+        "sdiv32",
+        "smod32",
+        "sub32",
+        "xor32"
+      ]
+    },
+    {
+      "id": "byteswap",
+      "name": "Byte-Swap Instructions (BPF_END)",
+      "extension": "END",
+      "manual_ref": "rfc-9669: \u00a74.2",
+      "instructions": [
+        "be16",
+        "be32",
+        "be64",
+        "bswap16",
+        "bswap32",
+        "bswap64",
+        "le16",
+        "le32",
+        "le64"
+      ]
+    },
+    {
+      "id": "jmp64",
+      "name": "64-bit Jumps, Calls & Exit (BPF_JMP)",
+      "extension": "JMP",
+      "manual_ref": "rfc-9669: \u00a74.3",
+      "instructions": [
+        "call",
+        "exit",
+        "ja",
+        "jeq",
+        "jge",
+        "jgt",
+        "jle",
+        "jlt",
+        "jne",
+        "jset",
+        "jsge",
+        "jsgt",
+        "jsle",
+        "jslt"
+      ]
+    },
+    {
+      "id": "jmp32",
+      "name": "32-bit Jumps (BPF_JMP32)",
+      "extension": "JMP32",
+      "manual_ref": "rfc-9669: \u00a74.3",
+      "instructions": [
+        "ja32",
+        "jeq32",
+        "jge32",
+        "jgt32",
+        "jle32",
+        "jlt32",
+        "jne32",
+        "jset32",
+        "jsge32",
+        "jsgt32",
+        "jsle32",
+        "jslt32"
       ]
     },
     {
       "id": "load-store",
-      "name": "64-bit immediate load and memory load/store (LDDW, LDX, STX)",
-      "manual_ref": "rfc-9669: §5 Load and Store Instructions",
-      "status": "partial",
-      "implemented": [
+      "name": "Load & Store Instructions (LDDW, LDX, STX, ST)",
+      "extension": "MEM",
+      "manual_ref": "rfc-9669: \u00a75",
+      "instructions": [
         "lddw",
         "ldxb",
-        "ldxh",
-        "ldxw",
         "ldxdw",
+        "ldxh",
+        "ldxsb",
+        "ldxsh",
+        "ldxsw",
+        "ldxw",
+        "stb",
+        "stdw",
+        "sth",
+        "stw",
         "stxb",
+        "stxdw",
         "stxh",
-        "stxw",
-        "stxdw"
-      ],
-      "missing": [
-        "stb/sth/stw/stdw (store immediate to memory)",
-        "ldxsb/ldxsh/ldxsw (sign-extending loads)",
-        "atomic operations (BPF_ATOMIC: add, or, and, xor, xchg, cmpxchg)"
+        "stxw"
       ]
     },
     {
-      "id": "jump-call-exit",
-      "name": "64-bit jumps, helper calls and exit (BPF_JMP)",
-      "manual_ref": "rfc-9669: §4.3 Jump Instructions",
-      "status": "partial",
-      "implemented": [
-        "ja",
-        "jeq",
-        "jgt",
-        "jge",
-        "jne",
-        "jsgt",
-        "jlt",
-        "jle",
-        "call",
-        "exit"
-      ],
-      "missing": [
-        "jset",
-        "jsge",
-        "jslt",
-        "jsle",
-        "32-bit jump class (BPF_JMP32: jeq32/jne32/jgt32/jge32/jlt32/jle32/jsgt32/jsge32/jslt32/jsle32/jset32)",
-        "ja32 (32-bit offset jump)",
-        "BPF-to-BPF pseudo calls (src=1)"
+      "id": "atomic",
+      "name": "Atomic Memory Operations (BPF_ATOMIC)",
+      "extension": "ATOMIC",
+      "manual_ref": "rfc-9669: \u00a75.3",
+      "instructions": [
+        "atomic.add",
+        "atomic.and",
+        "atomic.cmpxchg",
+        "atomic.or",
+        "atomic.xchg",
+        "atomic.xor"
       ]
     }
   ]

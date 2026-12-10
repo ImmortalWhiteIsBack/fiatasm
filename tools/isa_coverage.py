@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Extract, summarize and validate structured ISA coverage manifests (`docs/isa/*.json`).
+"""Formal ISA coverage analyzer and CI gate over `docs/isa/*.json` (Schema v2) and `lib/*.fi`.
 
 Usage:
-  python3 tools/isa_coverage.py                 # print Markdown coverage summary
-  python3 tools/isa_coverage.py --check         # validate manifests against lib/*.fi (CI gate)
-  python3 tools/isa_coverage.py --missing [ISA] # list missing families & instructions
-  python3 tools/isa_coverage.py --extract FILE  # emit starter JSON manifest from a .fi file
-  python3 tools/isa_coverage.py --json          # emit machine-readable coverage report
+  python3 tools/isa_coverage.py                         # Markdown summary across all ISAs (implemented & planned)
+  python3 tools/isa_coverage.py --check                 # Strict offline schema + parity gate (run by `make lint`)
+  python3 tools/isa_coverage.py --detail ISA            # Per-family coverage breakdown for one ISA
+  python3 tools/isa_coverage.py --missing [ISA]         # List formal missing instructions (optional --family / --limit)
+  python3 tools/isa_coverage.py --forms ISA             # Show exact operand forms extracted from lib/<isa>.fi
+  python3 tools/isa_coverage.py --json                  # Machine-readable coverage report (with operand forms)
 """
 import argparse
 import json
@@ -20,24 +21,27 @@ ISA_DIR = os.path.join(ROOT, 'docs', 'isa')
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import lint  # noqa: E402
 
-RULE_RE = re.compile(r'^\s*rule\s+([A-Za-z0-9_.]+)\b')
+RULE_LINE_RE = re.compile(r'^\s*rule\s+([A-Za-z0-9_.]+)(.*)$')
 LET_CLASS_RE = re.compile(r'^\s*let\s+([A-Za-z0-9_.]+)\s*:\s*([A-Za-z0-9_.]+)\s*=')
 AT_FROM_RE = re.compile(r'^\s*@from\s+"([^"]+)"')
 VALID_KINDS = {'host', 'target'}
-VALID_STATUSES = {'complete', 'partial', 'missing'}
+VALID_STATUSES = {'implemented', 'planned'}
 
 
 def parse_fi(path):
-    """Extract rule heads, rule definition counts, register classes and @from strings from a .fi file."""
+    """Extract rule heads, exact operand-form signatures, register classes, and @from count from a .fi file."""
     text = open(path, encoding='utf-8').read()
-    rule_defs = {}
+    rule_forms = {}
     reg_classes = {}
     froms = []
     for line in text.splitlines():
-        m = RULE_RE.match(line)
+        m = RULE_LINE_RE.match(line)
         if m:
             head = m.group(1)
-            rule_defs[head] = rule_defs.get(head, 0) + 1
+            rest = m.group(2)
+            # Strip inline `=> ...` body and `; ...` comment to keep only the operand pattern
+            rest = rest.split('=>', 1)[0].split(';', 1)[0].strip()
+            rule_forms.setdefault(head, []).append(rest)
             continue
         m = LET_CLASS_RE.match(line)
         if m:
@@ -48,9 +52,9 @@ def parse_fi(path):
         if m:
             froms.append(m.group(1))
     return {
-        'rule_defs': rule_defs,
-        'rule_heads': sorted(rule_defs.keys()),
-        'total_rule_defs': sum(rule_defs.values()),
+        'rule_forms': rule_forms,
+        'rule_heads': sorted(rule_forms.keys()),
+        'total_rule_defs': sum(len(v) for v in rule_forms.values()),
         'reg_classes': {k: sorted(v) for k, v in sorted(reg_classes.items())},
         'from_count': len(froms),
         'unique_from': sorted(set(froms)),
@@ -74,6 +78,21 @@ def load_manifests():
     return manifests
 
 
+def map_public_heads(public_heads, pseudo_rules, aliases):
+    """Return (mapped_spec_mnemonics, unmapped_heads)."""
+    mapped = set()
+    unmapped = []
+    for h in sorted(public_heads):
+        if h in pseudo_rules:
+            continue
+        if h in aliases:
+            mapped.update(aliases[h])
+        else:
+            mapped.add(h)
+            unmapped.append(h)  # checked against spec_all by caller
+    return mapped, unmapped
+
+
 def validate_all():
     errors = []
     manifests = load_manifests()
@@ -81,25 +100,16 @@ def validate_all():
 
     for path, doc in manifests:
         rel = os.path.relpath(path, ROOT)
-        for req in ('isa', 'name', 'kind', 'library', 'oracle', 'manuals', 'register_classes', 'families'):
+        if doc.get('schema_version') != 2:
+            errors.append(f'{rel}: expected schema_version == 2, got {doc.get("schema_version")!r}')
+        for req in ('isa', 'name', 'status', 'kind', 'spec_source', 'oracle', 'manuals', 'register_classes', 'families'):
             if req not in doc:
                 errors.append(f'{rel}: missing required key {req!r}')
+        status = doc.get('status')
+        if status not in VALID_STATUSES:
+            errors.append(f'{rel}: invalid status {status!r} (expected {sorted(VALID_STATUSES)})')
         if doc.get('kind') not in VALID_KINDS:
             errors.append(f'{rel}: invalid kind {doc.get("kind")!r} (expected {sorted(VALID_KINDS)})')
-
-        lib_rel = doc.get('library', '')
-        lib_abs = os.path.join(ROOT, lib_rel)
-        if not os.path.isfile(lib_abs):
-            errors.append(f'{rel}: library file not found: {lib_rel}')
-            continue
-        by_lib[lib_rel] = rel
-
-        lira_rel = doc.get('lira_library')
-        if doc.get('kind') == 'host':
-            if not lira_rel or not os.path.isfile(os.path.join(ROOT, lira_rel)):
-                errors.append(f'{rel}: host ISA missing valid lira_library ({lira_rel!r})')
-        elif lira_rel is not None and not os.path.isfile(os.path.join(ROOT, lira_rel)):
-            errors.append(f'{rel}: lira_library not found: {lira_rel}')
 
         manuals = doc.get('manuals', [])
         if not manuals:
@@ -112,15 +122,58 @@ def validate_all():
             if m.get('id'):
                 manual_ids.add(m['id'])
 
-        parsed = parse_fi(lib_abs)
+        spec_all = set()
+        for fam in doc.get('families', []):
+            fid = fam.get('id', '<unnamed>')
+            mref = fam.get('manual_ref', '')
+            mid = mref.split(':', 1)[0].strip() if mref else ''
+            if mid and mid not in manual_ids:
+                errors.append(f'{rel}: family {fid!r} manual_ref {mref!r} references unknown manual id {mid!r}')
+            insns = fam.get('instructions', [])
+            if not insns:
+                errors.append(f'{rel}: family {fid!r} has empty instructions list')
+            if len(insns) != len(set(insns)):
+                errors.append(f'{rel}: family {fid!r} contains duplicate instructions')
+            spec_all.update(insns)
+
+        lib_rel = doc.get('library')
+        if status == 'planned':
+            if lib_rel is not None:
+                errors.append(f'{rel}: planned ISA must have library: null (got {lib_rel!r})')
+            continue
+
+        # status == 'implemented'
+        if not lib_rel or not os.path.isfile(os.path.join(ROOT, lib_rel)):
+            errors.append(f'{rel}: implemented ISA missing library file: {lib_rel!r}')
+            continue
+        by_lib[lib_rel] = rel
+
+        lira_rel = doc.get('lira_library')
+        if doc.get('kind') == 'host':
+            if not lira_rel or not os.path.isfile(os.path.join(ROOT, lira_rel)):
+                errors.append(f'{rel}: host ISA missing valid lira_library ({lira_rel!r})')
+        elif lira_rel is not None and not os.path.isfile(os.path.join(ROOT, lira_rel)):
+            errors.append(f'{rel}: lira_library not found: {lira_rel}')
+
+        parsed = parse_fi(os.path.join(ROOT, lib_rel))
         actual_heads = set(parsed['rule_heads'])
         internal_prefixes = doc.get('internal_prefixes', [])
         internal_rules = set(doc.get('internal_rules', []))
-        public_heads = {h for h in actual_heads if not is_internal(h, internal_prefixes, internal_rules)}
+        pseudo_rules = set(doc.get('pseudo_rules', []))
+        aliases = doc.get('mnemonic_aliases', {})
 
         for ir in internal_rules:
             if ir not in actual_heads:
                 errors.append(f'{rel}: internal_rules lists {ir!r} which is not in {lib_rel}')
+        for pr in pseudo_rules:
+            if pr not in actual_heads:
+                errors.append(f'{rel}: pseudo_rules lists {pr!r} which is not in {lib_rel}')
+        for ak, targets in aliases.items():
+            if ak not in actual_heads:
+                errors.append(f'{rel}: mnemonic_aliases key {ak!r} not found in {lib_rel}')
+            for t in targets:
+                if t not in spec_all:
+                    errors.append(f'{rel}: mnemonic_aliases[{ak!r}] target {t!r} not in any formal family')
 
         rc = doc.get('register_classes', {})
         impl_classes = set(rc.get('implemented', {}).keys())
@@ -131,38 +184,18 @@ def validate_all():
                 f'actual in {lib_rel} {sorted(actual_classes)}'
             )
 
-        seen_impl = {}
-        for fam in doc.get('families', []):
-            fid = fam.get('id', '<unnamed>')
-            if fam.get('status') not in VALID_STATUSES:
-                errors.append(f'{rel}: family {fid!r} invalid status {fam.get("status")!r}')
-            mref = fam.get('manual_ref', '')
-            mid = mref.split(':', 1)[0].strip() if mref else ''
-            if mid and mid not in manual_ids:
-                errors.append(f'{rel}: family {fid!r} manual_ref {mref!r} references unknown manual id {mid!r}')
-            impl = fam.get('implemented', [])
-            miss = fam.get('missing', [])
-            if fam.get('status') == 'missing' and impl:
-                errors.append(f'{rel}: family {fid!r} has status "missing" but non-empty implemented list')
-            if fam.get('status') == 'complete' and miss:
-                errors.append(f'{rel}: family {fid!r} has status "complete" but non-empty missing list')
-            overlap = set(impl) & set(miss)
-            if overlap:
-                errors.append(f'{rel}: family {fid!r} has rules in both implemented and missing: {sorted(overlap)}')
-            for head in impl:
-                if head not in actual_heads:
-                    errors.append(f'{rel}: family {fid!r} lists {head!r} not found in {lib_rel}')
-                if head in seen_impl:
-                    errors.append(f'{rel}: rule {head!r} duplicated in families {seen_impl[head]!r} and {fid!r}')
-                seen_impl[head] = fid
-
-        uncovered = sorted(public_heads - set(seen_impl.keys()))
-        if uncovered:
-            errors.append(f'{rel}: public rules in {lib_rel} not listed in any family: {uncovered}')
+        public_heads = {h for h in actual_heads if not is_internal(h, internal_prefixes, internal_rules)}
+        unknown = []
+        for h in sorted(public_heads):
+            if h in pseudo_rules or h in aliases or h in spec_all:
+                continue
+            unknown.append(h)
+        if unknown:
+            errors.append(f'{rel}: public rules in {lib_rel} not in formal spec, aliases, or pseudo_rules: {unknown}')
 
     for lib_rel in lint.DEFAULT_FILES:
         if lib_rel not in by_lib:
-            errors.append(f'missing coverage manifest in docs/isa/ for {lib_rel}')
+            errors.append(f'missing implemented coverage manifest in docs/isa/ for {lib_rel}')
 
     return errors
 
@@ -170,114 +203,141 @@ def validate_all():
 def build_report():
     rows = []
     for path, doc in load_manifests():
-        lib_abs = os.path.join(ROOT, doc['library'])
-        parsed = parse_fi(lib_abs)
+        status = doc['status']
+        lib_rel = doc.get('library')
         internal_prefixes = doc.get('internal_prefixes', [])
         internal_rules = set(doc.get('internal_rules', []))
-        public_heads = [h for h in parsed['rule_heads'] if not is_internal(h, internal_prefixes, internal_rules)]
-        fams = doc.get('families', [])
-        counts = {s: sum(1 for f in fams if f['status'] == s) for s in ('complete', 'partial', 'missing')}
+        pseudo_rules = set(doc.get('pseudo_rules', []))
+        aliases = doc.get('mnemonic_aliases', {})
+
+        if status == 'implemented' and lib_rel:
+            parsed = parse_fi(os.path.join(ROOT, lib_rel))
+            public_heads = sorted(h for h in parsed['rule_heads'] if not is_internal(h, internal_prefixes, internal_rules))
+            mapped, _ = map_public_heads(public_heads, pseudo_rules, aliases)
+            reg_classes = sorted(parsed['reg_classes'].keys())
+            total_forms = sum(len(parsed['rule_forms'][h]) for h in public_heads)
+            public_forms = {h: parsed['rule_forms'][h] for h in public_heads}
+        else:
+            public_heads = []
+            mapped = set()
+            reg_classes = []
+            total_forms = 0
+            public_forms = {}
+
+        spec_all = set()
+        fam_reports = []
+        for fam in doc.get('families', []):
+            insns = fam['instructions']
+            spec_all.update(insns)
+            impl = [i for i in insns if i in mapped]
+            miss = [i for i in insns if i not in mapped]
+            pct = (100.0 * len(impl) / len(insns)) if insns else 0.0
+            fam_reports.append({
+                'id': fam['id'],
+                'name': fam['name'],
+                'extension': fam.get('extension', ''),
+                'manual_ref': fam.get('manual_ref', ''),
+                'total': len(insns),
+                'implemented_count': len(impl),
+                'missing_count': len(miss),
+                'pct': round(pct, 1),
+                'implemented': impl,
+                'missing': miss,
+            })
+
+        impl_unique = len(spec_all & mapped)
+        total_unique = len(spec_all)
+        overall_pct = (100.0 * impl_unique / total_unique) if total_unique else 0.0
+
         rows.append({
             'isa': doc['isa'],
             'name': doc['name'],
+            'status': status,
             'kind': doc['kind'],
-            'library': doc['library'],
-            'public_mnemonics': len(public_heads),
-            'rule_definitions': parsed['total_rule_defs'],
-            'register_classes': sorted(parsed['reg_classes'].keys()),
-            'families': counts,
-            'oracle': doc['oracle'].get('tool', ''),
-            'spike': doc['oracle'].get('spike', ''),
-            'manuals': doc['manuals'],
-            'missing_families': [
-                {'id': f['id'], 'name': f['name'], 'status': f['status'], 'missing': f.get('missing', [])}
-                for f in fams if f['status'] in ('partial', 'missing')
-            ],
+            'library': lib_rel,
+            'public_rules': len(public_heads),
+            'operand_forms': total_forms,
+            'implemented_spec': impl_unique,
+            'total_spec': total_unique,
+            'pct': round(overall_pct, 1),
+            'register_classes': reg_classes,
+            'spec_source': doc.get('spec_source', {}),
+            'oracle': doc.get('oracle', {}),
+            'manuals': doc.get('manuals', []),
+            'families': fam_reports,
+            'public_forms': public_forms,
         })
     return rows
 
 
 def print_summary(rows):
-    print('| ISA | Kind | Library | Public rules | Rule defs | Reg classes | Families (complete / partial / missing) | Oracle |')
-    print('|---|---|---|---:|---:|---|---|---|')
+    print('| ISA | Status | Kind | Library | Spec coverage | Public rules / forms | Reg classes | Upstream spec |')
+    print('|---|---|---|---|---:|---:|---|---|')
     for r in rows:
-        f = r['families']
+        lib = f"`{r['library']}`" if r['library'] else '–'
+        cov = f"{r['implemented_spec']} / {r['total_spec']} ({r['pct']:.1f}%)"
+        rf = f"{r['public_rules']} / {r['operand_forms']}" if r['library'] else '–'
         rc = ', '.join(r['register_classes']) or '–'
-        print(
-            f"| `{r['isa']}` | {r['kind']} | `{r['library']}` | {r['public_mnemonics']} | "
-            f"{r['rule_definitions']} | {rc} | {f['complete']} / {f['partial']} / {f['missing']} | {r['oracle']} |"
-        )
+        up = r['spec_source'].get('upstream', '').replace('https://github.com/', '').replace('https://raw.githubusercontent.com/', '')
+        if len(up) > 38:
+            up = up[:35] + '...'
+        print(f"| `{r['isa']}` | {r['status']} | {r['kind']} | {lib} | {cov} | {rf} | {rc} | {up} |")
 
 
-def print_missing(rows, target_isa=None):
+def print_detail(rows, isa):
+    matches = [r for r in rows if r['isa'] == isa]
+    if not matches:
+        print(f'unknown ISA: {isa}', file=sys.stderr)
+        sys.exit(2)
+    r = matches[0]
+    print(f"## {r['isa']} – {r['name']} ({r['status']}, {r['implemented_spec']}/{r['total_spec']} = {r['pct']:.1f}%)")
+    print('| Family | Extension | Coverage | % | Manual ref |')
+    print('|---|---|---:|---:|---|')
+    for f in r['families']:
+        print(f"| `{f['id']}` | {f['extension']} | {f['implemented_count']} / {f['total']} | {f['pct']:.1f}% | {f['manual_ref']} |")
+
+
+def print_missing(rows, target_isa=None, family_id=None, limit=25):
     for r in rows:
         if target_isa and r['isa'] != target_isa:
             continue
-        print(f"## {r['isa']} – {r['name']} (`{r['library']}`)")
-        if not r['missing_families']:
-            print('  (no missing families listed)')
-            continue
-        for f in r['missing_families']:
-            items = ', '.join(f['missing']) if f['missing'] else '(unenumerated)'
-            print(f"  - [{f['status']}] `{f['id']}` ({f['name']}): {items}")
+        print(f"## {r['isa']} – {r['name']} ({r['status']}, {r['implemented_spec']}/{r['total_spec']} = {r['pct']:.1f}%)")
+        for f in r['families']:
+            if family_id and f['id'] != family_id:
+                continue
+            if not f['missing']:
+                continue
+            shown = f['missing'][:limit]
+            more = len(f['missing']) - len(shown)
+            suffix = f', ... (+{more} more)' if more > 0 else ''
+            print(f"  - `{f['id']}` ({f['implemented_count']}/{f['total']}, {f['pct']:.1f}%): {', '.join(shown)}{suffix}")
 
 
-def extract_starter(fi_path):
-    parsed = parse_fi(fi_path)
-    rel = os.path.relpath(os.path.abspath(fi_path), ROOT)
-    base = os.path.splitext(os.path.basename(fi_path))[0]
-    starter = {
-        'isa': base,
-        'name': f'<Full architecture name for {base}>',
-        'kind': 'target',
-        'library': rel,
-        'lira_library': None,
-        'internal_prefixes': [],
-        'internal_rules': [],
-        'oracle': {
-            'tool': '<black-box oracle tool>',
-            'spike': f'spikes/{base}_check.py',
-            'dis_roundtrip': False,
-            'semantics_spike': None,
-            'smt_prover': None,
-        },
-        'manuals': [
-            {
-                'id': f'{base}-manual',
-                'title': '<Official ISA Manual Title>',
-                'revision': '<Revision / Year>',
-                'url': 'https://<official-manual-url>',
-            }
-        ],
-        'register_classes': {
-            'implemented': {cls: f'{len(regs)} regs ({regs[0]}..{regs[-1]})' for cls, regs in parsed['reg_classes'].items()},
-            'missing': [],
-        },
-        'families': [
-            {
-                'id': 'extracted',
-                'name': 'Extracted rules (group into manual families)',
-                'manual_ref': f'{base}-manual: <section>',
-                'status': 'partial',
-                'implemented': parsed['rule_heads'],
-                'missing': [],
-            }
-        ],
-    }
-    print(json.dumps(starter, indent=2))
+def print_forms(rows, isa):
+    matches = [r for r in rows if r['isa'] == isa]
+    if not matches:
+        print(f'unknown ISA: {isa}', file=sys.stderr)
+        sys.exit(2)
+    r = matches[0]
+    if not r['library']:
+        print(f"{isa} is planned (no library implemented yet)")
+        return
+    print(f"## {r['isa']} implemented operand forms (`{r['library']}` – {r['public_rules']} rules, {r['operand_forms']} forms)")
+    for head, forms in sorted(r['public_forms'].items()):
+        fmt = ' | '.join(f if f else '(no operands)' for f in forms)
+        print(f"  - `{head}`: {fmt}")
 
 
 def main():
-    ap = argparse.ArgumentParser(description='ISA coverage manifest extractor and validator.')
-    ap.add_argument('--check', action='store_true', help='Validate docs/isa/*.json against lib/*.fi')
-    ap.add_argument('--missing', nargs='?', const='', help='List missing families/instructions (optional ISA filter)')
-    ap.add_argument('--extract', metavar='FILE', help='Emit starter JSON manifest from a .fi file')
+    ap = argparse.ArgumentParser(description='Formal ISA coverage analyzer and CI gate.')
+    ap.add_argument('--check', action='store_true', help='Validate docs/isa/*.json against lib/*.fi (offline CI gate)')
+    ap.add_argument('--detail', metavar='ISA', help='Show per-family coverage breakdown for an ISA')
+    ap.add_argument('--missing', nargs='?', const='', help='List formal missing instructions (optional ISA filter)')
+    ap.add_argument('--family', help='Filter --missing to a specific family id')
+    ap.add_argument('--limit', type=int, default=25, help='Max missing mnemonics printed per family (default: 25)')
+    ap.add_argument('--forms', metavar='ISA', help='Show exact operand forms extracted from lib/<isa>.fi')
     ap.add_argument('--json', action='store_true', help='Print machine-readable JSON report')
     args = ap.parse_args()
-
-    if args.extract:
-        extract_starter(args.extract)
-        return
 
     if args.check:
         errs = validate_all()
@@ -286,15 +346,25 @@ def main():
                 print(f'ISA-COV {e}', file=sys.stderr)
             sys.exit(1)
         rows = build_report()
-        total_pub = sum(r['public_mnemonics'] for r in rows)
-        print(f'isa-coverage: {len(rows)} ISAs valid ({total_pub} public rules accounted for)')
+        impl_isas = [r for r in rows if r['status'] == 'implemented']
+        plan_isas = [r for r in rows if r['status'] == 'planned']
+        total_spec = sum(r['total_spec'] for r in rows)
+        total_impl = sum(r['implemented_spec'] for r in impl_isas)
+        print(
+            f'isa-coverage: {len(impl_isas)} implemented + {len(plan_isas)} planned ISAs valid '
+            f'({total_impl}/{total_spec} formal spec mnemonics covered across implemented ISAs)'
+        )
         return
 
     rows = build_report()
     if args.json:
         print(json.dumps(rows, indent=2))
+    elif args.detail:
+        print_detail(rows, args.detail)
+    elif args.forms:
+        print_forms(rows, args.forms)
     elif args.missing is not None:
-        print_missing(rows, args.missing or None)
+        print_missing(rows, args.missing or None, args.family, args.limit)
     else:
         print_summary(rows)
 

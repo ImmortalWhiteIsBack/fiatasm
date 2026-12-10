@@ -77,7 +77,7 @@ Issues in `yrashk/fiatasm` are the coordination bus between agent sessions (mode
 
 ## ISA contributions
 
-When adding missing instruction coverage to an existing ISA or adding a new target/host ISA, follow [`docs/ISA_PROTOCOL.md`](docs/ISA_PROTOCOL.md) end-to-end and deliver the work as a Pull Request using [`.github/pull_request_template.md`](.github/pull_request_template.md). Structured coverage manifests live in `docs/isa/*.json` and are checked against `lib/*.fi` by `python3 tools/isa_coverage.py --check` (run automatically by `make lint` and `make check`). Use `python3 tools/isa_coverage.py --missing [isa]` to pick missing coverage work and `--extract FILE` to scaffold a manifest for a new ISA.
+When adding missing instruction coverage to an existing ISA or adding a new target/host ISA, follow [`docs/ISA_PROTOCOL.md`](docs/ISA_PROTOCOL.md) end-to-end and deliver the work as a Pull Request using [`.github/pull_request_template.md`](.github/pull_request_template.md). Formal Schema v2 ISA manifests (for both implemented and planned ISAs) live in `docs/isa/*.json`, extracted from official upstream specifications via `tools/extract_isa_spec.py` and checked offline against `lib/*.fi` by `python3 tools/isa_coverage.py --check` (run automatically by `make lint` and `make check`). Use `python3 tools/isa_coverage.py --missing [isa]` or `--detail <isa>` to pick missing coverage work.
 
 ## Clean artifacts and attribution
 
