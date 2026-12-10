@@ -1,0 +1,161 @@
+; elf-obj.fi – Relocatable ELF64 object file (.o) using ghost memory tables.
+;
+; Layer: binary format (target-neutral; requires ELF_MACHINE from arch/lira library).
+;
+; Contract – the including program must:
+;   1. Decree `ELF_MACHINE` (62 for x86-64, 183 for AArch64) before `include "elf-obj.fi"`.
+;   2. Emit code in `.text`, using:
+;        - `obj.func "name"`               export current `$` as global STT_FUNC in `.text`
+;        - `obj.export "name", label`      export `label` as global STT_FUNC in `.text`
+;        - `obj.extern sym_id, "name"`     declare external global symbol, decree `sym_id`
+;        - `obj.rel off, sym_id, typ, add` record Elf64_Rela entry against `.text`
+;        - `obj.call_x64 sym_id`           emit x86-64 `call rel32` + R_X86_64_PLT32 (-4)
+;        - `obj.call_a64 sym_id`           emit AArch64 `bl imm26` + R_AARCH64_CALL26 (0)
+;   3. Call `obj.end` at the end of the file to emit `.rela.text`, `.symtab`, `.strtab`,
+;      `.shstrtab`, and the section header table.
+;
+; Sections:
+;   [0] SHT_NULL       [1] .text       [2] .rela.text   [3] .symtab
+;   [4] .strtab        [5] .shstrtab   [6] .note.GNU-stack (non-exec stack)
+
+let R_X86_64_64      = 1
+let R_X86_64_PC32    = 2
+let R_X86_64_PLT32   = 4
+let R_AARCH64_ABS64  = 257
+let R_AARCH64_CALL26 = 283
+
+; Ghost tables: symbol 0 is STN_UNDEF; strtab[0] is NUL.
+ghost obj_nsym[0]  = 1
+ghost obj_strsz[0] = 1
+ghost obj_nrel[0]  = 0
+
+org 0
+obj_start:
+
+; Elf64_Ehdr (64 bytes): ET_REL (1), no program headers, 7 section headers
+emit 1, 0x7F, "ELF", 2, 1, 1               ; EI_MAG, ELFCLASS64, ELFDATA2LSB, EV_CURRENT
+fill 9                                      ; EI_OSABI..EI_PAD
+emit 2, 1, ELF_MACHINE                      ; e_type = ET_REL (1), e_machine
+emit 4, 1                                   ; e_version = EV_CURRENT (1)
+emit 8, 0, 0, shdr_start - obj_start        ; e_entry=0, e_phoff=0, e_shoff
+emit 4, 0                                   ; e_flags = 0
+emit 2, 64, 0, 0, 64, 7, 5                  ; e_ehsize, e_phentsize=0, e_phnum=0, e_shentsize, e_shnum=7, e_shstrndx=5
+
+text_start:
+
+@says "append one symbol entry into ghost tables (name, val, shndx, info)"
+rule obj.add_sym name, val, shndx, info
+    let .i = obj_nsym[0]
+    let .o = obj_strsz[0]
+    ghost obj_sname[.i]  = name
+    ghost obj_soff[.i]   = .o
+    ghost obj_sval[.i]   = val
+    ghost obj_sshndx[.i] = shndx
+    ghost obj_sinfo[.i]  = info
+    ghost obj_nsym[0]    = .i + 1
+    ghost obj_strsz[0]   = .o + len(name) + 1
+end
+
+@says "export current position $ as a global STT_FUNC symbol in .text"
+rule obj.func name => obj.add_sym name, $ - text_start, 1, 0x12
+
+@says "export a previously defined label as a global STT_FUNC symbol in .text"
+rule obj.export name, lbl => obj.add_sym name, lbl - text_start, 1, 0x12
+
+@says "declare an undefined global symbol and decree sym_id to its .symtab index"
+rule obj.extern sym_id, name
+    let sym_id = obj_nsym[0]
+    obj.add_sym name, 0, 0, 0x10
+end
+
+@says "record one Elf64_Rela relocation against .text"
+rule obj.rel off, sym_id, rtyp, addend
+    let .r = obj_nrel[0]
+    ghost obj_roff[.r] = off
+    ghost obj_rsym[.r] = sym_id
+    ghost obj_rtyp[.r] = rtyp
+    ghost obj_radd[.r] = addend
+    ghost obj_nrel[0]  = .r + 1
+end
+
+@says "emit x86-64 relocatable call rel32 (E8 00 00 00 00) + R_X86_64_PLT32 (addend -4)"
+rule obj.call_x64 sym_id
+    obj.rel ($ + 1) - text_start, sym_id, R_X86_64_PLT32, -4
+    emit 1, 0xE8
+    emit 4, 0
+end
+
+@says "emit AArch64 relocatable bl (94000000) + R_AARCH64_CALL26 (addend 0)"
+rule obj.call_a64 sym_id
+    obj.rel $ - text_start, sym_id, R_AARCH64_CALL26, 0
+    emit 4, 0x94000000
+end
+
+@says "recursively emit Elf64_Rela entries [i..n)"
+rule obj.emit_relas i, n
+| i < n
+    emit 8, obj_roff[i], (obj_rsym[i] << 32) | obj_rtyp[i], obj_radd[i]
+    obj.emit_relas i + 1, n
+|
+end
+
+@says "recursively emit Elf64_Sym entries [i..n)"
+rule obj.emit_syms i, n
+| i < n
+    emit 4, obj_soff[i]
+    emit 1, obj_sinfo[i], 0
+    emit 2, obj_sshndx[i]
+    emit 8, obj_sval[i], 0
+    obj.emit_syms i + 1, n
+|
+end
+
+@says "recursively emit NUL-terminated .strtab strings [i..n)"
+rule obj.emit_strs i, n
+| i < n
+    emit 1, obj_sname[i], 0
+    obj.emit_strs i + 1, n
+|
+end
+
+@says "emit one 64-byte Elf64_Shdr entry"
+rule obj.shdr name, typ, flags, addr, off, sz, link, info, align, entsz
+    emit 4, name, typ
+    emit 8, flags, addr, off, sz
+    emit 4, link, info
+    emit 8, align, entsz
+end
+
+@says "finish .text and emit .rela.text, .symtab, .strtab, .shstrtab, and section headers"
+rule obj.end
+    text_end:
+    fill (0-$) & 7
+    rela_start:
+    obj.emit_relas 0, obj_nrel[0]
+    rela_end:
+
+    fill (0-$) & 7
+    sym_start:
+    fill 24                                 ; STN_UNDEF (symbol 0)
+    obj.emit_syms 1, obj_nsym[0]
+    sym_end:
+
+    str_start:
+    emit 1, 0                               ; strtab[0] = ""
+    obj.emit_strs 1, obj_nsym[0]
+    str_end:
+
+    shstr_start:
+    emit 1, 0, ".text", 0, ".rela.text", 0, ".symtab", 0, ".strtab", 0, ".shstrtab", 0, ".note.GNU-stack", 0
+    shstr_end:
+
+    fill (0-$) & 7
+    shdr_start:
+    obj.shdr  0, 0, 0,    0, 0,                       0,                       0, 0,  0,  0
+    obj.shdr  1, 1, 6,    0, text_start - obj_start,  text_end - text_start,   0, 0, 16,  0
+    obj.shdr  7, 4, 0x40, 0, rela_start - obj_start,  rela_end - rela_start,   3, 1,  8, 24
+    obj.shdr 18, 2, 0,    0, sym_start - obj_start,   sym_end - sym_start,     4, 1,  8, 24
+    obj.shdr 26, 3, 0,    0, str_start - obj_start,   str_end - str_start,     0, 0,  1,  0
+    obj.shdr 34, 3, 0,    0, shstr_start - obj_start, shstr_end - shstr_start, 0, 0,  1,  0
+    obj.shdr 44, 1, 0,    0, shstr_end - obj_start,   0,                       0, 0,  1,  0
+end

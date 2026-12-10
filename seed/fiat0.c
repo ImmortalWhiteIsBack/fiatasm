@@ -8,6 +8,7 @@
  *   --trace FILE      write JSON Lines execution trace (SPEC 11)
  *   --why QUERY       explain 0xADDR, path:LINE, or NAME from trace (SPEC 11)
  *   --provenance FILE write deterministic JSON provenance (SPEC 13.1)
+ *   --provenance-note embed deterministic provenance as .note.fiat.provenance in ELF64 output
  *   --coverage        report overlay rule hit counts and @for staleness (SPEC 12)
  *   --names FILE      write decreed names (name value k cls)
  *   --probe LIB.fi    interactive single-statement probe for tools/dis.py
@@ -1432,23 +1433,21 @@ static void prov_leaves(Buf *b, int eid, KidList *kids, int *chain, int clen, i6
     }
   }
 }
-static void write_provenance(const char *path, const char *root, char **overs, int novers) {
-  FILE *f = fopen(path, "w"); if (!f) return;
-  Buf b = {0};
+static void build_provenance_json(Buf *b, const char *root, char **overs, int novers) {
   char out_sha[65]; sha256_hex(out.d ? out.d : "", out.n, out_sha);
-  puts_(&b, "{\n \"format\":\"fiat.provenance\",\n \"version\":1,\n \"root\":");
-  put_json_str(&b, root, strlen(root));
-  puts_(&b, ",\n \"arguments\":[");
-  for (int i = 0; i < nargs; i++) { if (i) putc_(&b, ','); put_json_str(&b, args[i], strlen(args[i])); }
-  puts_(&b, "],\n \"inputs\":{");
+  puts_(b, "{\n \"format\":\"fiat.provenance\",\n \"version\":1,\n \"root\":");
+  put_json_str(b, root, strlen(root));
+  puts_(b, ",\n \"arguments\":[");
+  for (int i = 0; i < nargs; i++) { if (i) putc_(b, ','); put_json_str(b, args[i], strlen(args[i])); }
+  puts_(b, "],\n \"inputs\":{");
   int fi = 1;
   for (InputRec *r = inputs_head; r; r = r->next) {
-    if (!fi) putc_(&b, ',');
-    fi = 0; put_json_str(&b, r->path, strlen(r->path)); putc_(&b, ':'); put_json_str(&b, r->sha, 64);
+    if (!fi) putc_(b, ',');
+    fi = 0; put_json_str(b, r->path, strlen(r->path)); putc_(b, ':'); put_json_str(b, r->sha, 64);
   }
-  puts_(&b, "},\n \"overlays\":[");
-  for (int i = 0; i < novers; i++) { if (i) putc_(&b, ','); put_json_str(&b, overs[i], strlen(overs[i])); }
-  say(&b, "],\n \"output\":{\"size\":%zu,\"sha256\":\"%s\"},\n \"bytes\":[\n", out.n, out_sha);
+  puts_(b, "},\n \"overlays\":[");
+  for (int i = 0; i < novers; i++) { if (i) putc_(b, ','); put_json_str(b, overs[i], strlen(overs[i])); }
+  say(b, "],\n \"output\":{\"size\":%zu,\"sha256\":\"%s\"},\n \"bytes\":[\n", out.n, out_sha);
 
   KidList *kids = calloc((size_t)nevents + 1, sizeof(KidList));
   for (int i = 0; i < nevents; i++) {
@@ -1460,12 +1459,112 @@ static void write_provenance(const char *path, const char *root, char **overs, i
   int chain[512]; i64 off = 0; int first_row = 1;
   for (int i = 0; i < kids[0].n; i++) {
     Event *e = &events[kids[0].kids[i] - 1];
-    if (e->size > 0) { prov_leaves(&b, e->id, kids, chain, 0, e->at, off, &first_row); off += e->size; }
+    if (e->size > 0) { prov_leaves(b, e->id, kids, chain, 0, e->at, off, &first_row); off += e->size; }
   }
   for (int i = 0; i <= nevents; i++) free(kids[i].kids);
   free(kids);
-  puts_(&b, "\n ]\n}\n");
+  puts_(b, "\n ]\n}\n");
+}
+static void write_provenance(const char *path, const char *root, char **overs, int novers) {
+  FILE *f = fopen(path, "w"); if (!f) return;
+  Buf b = {0};
+  build_provenance_json(&b, root, overs, novers);
   fwrite(b.d, 1, b.n, f); free(b.d); fclose(f);
+}
+static uint16_t rd16le(const unsigned char *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
+static uint64_t rd64le(const unsigned char *p) {
+  uint64_t v = 0; for (int i = 0; i < 8; i++) v |= (uint64_t)p[i] << (i * 8); return v;
+}
+static void wr16le(unsigned char *p, uint16_t v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); }
+static void wr32le(unsigned char *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (unsigned char)(v >> (i * 8)); }
+static void wr64le(unsigned char *p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = (unsigned char)(v >> (i * 8)); }
+static void put_shdr(Buf *b, uint32_t name, uint32_t typ, uint64_t flags, uint64_t addr,
+                     uint64_t off, uint64_t sz, uint32_t link, uint32_t info, uint64_t align, uint64_t entsz) {
+  unsigned char h[64] = {0};
+  wr32le(h + 0, name); wr32le(h + 4, typ); wr64le(h + 8, flags); wr64le(h + 16, addr);
+  wr64le(h + 24, off); wr64le(h + 32, sz); wr32le(h + 40, link); wr32le(h + 44, info);
+  wr64le(h + 48, align); wr64le(h + 56, entsz);
+  put(b, h, 64);
+}
+static void append_elf_provenance_note(const char *root, char **overs, int novers) {
+  if (out.n < 64 || memcmp(out.d, "\x7f""ELF\x02\x01\x01", 7) != 0)
+    die((Where){0, 0}, "--provenance-note requires an ELF64 little-endian output");
+  Buf prov = {0};
+  build_provenance_json(&prov, root, overs, novers);
+
+  /* Build Elf64_Nhdr + "FIAT\0" (padded to 4) + JSON desc (padded to 4) */
+  Buf note = {0};
+  unsigned char nhdr[12];
+  wr32le(nhdr + 0, 5);                   /* n_namesz: "FIAT\0" */
+  wr32le(nhdr + 4, (uint32_t)prov.n);    /* n_descsz */
+  wr32le(nhdr + 8, 1);                   /* n_type = 1 (fiat.provenance v1) */
+  put(&note, nhdr, 12);
+  put(&note, "FIAT\0\0\0\0", 8);
+  put(&note, prov.d, prov.n);
+  size_t pad = (4 - (prov.n & 3)) & 3;
+  if (pad) put(&note, "\0\0\0", pad);
+  free(prov.d);
+
+  static const char sec_name[] = ".note.fiat.provenance";
+  const unsigned char *eh = (const unsigned char *)out.d;
+  uint64_t shoff = rd64le(eh + 40);
+  uint16_t shent = rd16le(eh + 58);
+  uint16_t shnum = rd16le(eh + 60);
+  uint16_t shstr = rd16le(eh + 62);
+
+  /* Pad out to 4-byte boundary and append note payload */
+  while (out.n & 3) putc_(&out, 0);
+  uint64_t note_off = (uint64_t)out.n;
+  put(&out, note.d, note.n);
+  uint64_t note_sz = (uint64_t)note.n;
+  free(note.d);
+
+  if (shoff != 0 && shent == 64 && shnum > 0 && shstr < shnum &&
+      shoff + (uint64_t)shnum * 64 <= (uint64_t)out.n) {
+    /* Copy existing .shstrtab + append new section name */
+    const unsigned char *shstr_hdr = (const unsigned char *)out.d + shoff + (uint64_t)shstr * 64;
+    uint64_t old_str_off = rd64le(shstr_hdr + 24);
+    uint64_t old_str_sz  = rd64le(shstr_hdr + 32);
+    uint64_t new_str_off = (uint64_t)out.n;
+    char *old_str_copy = malloc((size_t)old_str_sz + 1);
+    memcpy(old_str_copy, out.d + old_str_off, (size_t)old_str_sz);
+    put(&out, old_str_copy, (size_t)old_str_sz);
+    free(old_str_copy);
+    uint32_t note_name_idx = (uint32_t)old_str_sz;
+    put(&out, sec_name, sizeof sec_name);
+    uint64_t new_str_sz = (uint64_t)out.n - new_str_off;
+
+    /* Copy existing section headers (updating .shstrtab) + append SHT_NOTE */
+    while (out.n & 7) putc_(&out, 0);
+    uint64_t new_shoff = (uint64_t)out.n;
+    char *old_sh = malloc((size_t)shnum * 64);
+    memcpy(old_sh, out.d + shoff, (size_t)shnum * 64);
+    wr64le((unsigned char *)old_sh + (size_t)shstr * 64 + 24, new_str_off);
+    wr64le((unsigned char *)old_sh + (size_t)shstr * 64 + 32, new_str_sz);
+    put(&out, old_sh, (size_t)shnum * 64);
+    free(old_sh);
+    put_shdr(&out, note_name_idx, 7, 0, 0, note_off, note_sz, 0, 0, 4, 0);
+
+    unsigned char *ehw = (unsigned char *)out.d;
+    wr64le(ehw + 40, new_shoff);
+    wr16le(ehw + 60, (uint16_t)(shnum + 1));
+  } else {
+    /* Minimal section table: [0] NULL, [1] .note.fiat.provenance, [2] .shstrtab */
+    uint64_t str_off = (uint64_t)out.n;
+    put(&out, "\0.note.fiat.provenance\0.shstrtab\0", 33);
+    uint64_t str_sz = 33;
+    while (out.n & 7) putc_(&out, 0);
+    uint64_t new_shoff = (uint64_t)out.n;
+    put_shdr(&out, 0,  0, 0, 0, 0,        0,       0, 0, 0, 0);
+    put_shdr(&out, 1,  7, 0, 0, note_off, note_sz, 0, 0, 4, 0);
+    put_shdr(&out, 23, 3, 0, 0, str_off,  str_sz,  0, 0, 1, 0);
+
+    unsigned char *ehw = (unsigned char *)out.d;
+    wr64le(ehw + 40, new_shoff);
+    wr16le(ehw + 58, 64);
+    wr16le(ehw + 60, 3);
+    wr16le(ehw + 62, 2);
+  }
 }
 static int rule_id_live(const char *id) {
   for (int b = 0; b < 1 << 14; b++)
@@ -1619,7 +1718,7 @@ int main(int argc, char **argv) {
     {&o_arrow,"=>"},{&o_bar,"|"},{&o_colon,":"},{&o_comma,","},{&o_lb,"["},{&o_rb,"]"},{&o_lp,"("},{&o_rp,")"},{&o_dollar,"$"},{&o_eq,"="},{&o_q,"?"},{&o_at,"@"},{&o_minus,"-"},{&o_tilde,"~"},{&o_bang,"!"}};
   for (size_t i = 0; i < sizeof kw / sizeof *kw; i++) *kw[i].p = sy(kw[i].s);
 
-  int a = 1, opt_stats = 0, opt_cov = 0;
+  int a = 1, opt_stats = 0, opt_cov = 0, opt_prov_note = 0;
   const char *opt_trace = 0, *opt_why = 0, *opt_prov = 0, *opt_names = 0;
   char *overs[64]; int novers = 0;
   Nodes over = {0}, top = {0};
@@ -1636,12 +1735,13 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[a], "--trace") && a + 1 < argc) { opt_trace = argv[a + 1]; a += 2; }
     else if (!strcmp(argv[a], "--why") && a + 1 < argc) { opt_why = argv[a + 1]; a += 2; }
     else if (!strcmp(argv[a], "--provenance") && a + 1 < argc) { opt_prov = argv[a + 1]; want_provenance = 1; a += 2; }
+    else if (!strcmp(argv[a], "--provenance-note")) { opt_prov_note = 1; want_provenance = 1; a++; }
     else if (!strcmp(argv[a], "--names") && a + 1 < argc) { opt_names = argv[a + 1]; a += 2; }
     else { fprintf(stderr, "unknown option: %s\n", argv[a]); return 2; }
   }
   if (argc - a < 2) { fputs("usage: fiat0 [OPTION...] IN.fi OUT [ARG...]\n", stderr); return 2; }
 
-  tracing = (opt_trace || opt_why || opt_prov) ? 1 : 0;
+  tracing = (opt_trace || opt_why || opt_prov || opt_prov_note) ? 1 : 0;
   if (want_provenance) {
     /* Re-record SHA-256 of any --with files parsed before --provenance flag appeared */
     for (int i = 0; i < novers; i++) { i64 n; char *d = slurp(overs[i], &n); if (d) free(d); }
@@ -1665,11 +1765,12 @@ int main(int argc, char **argv) {
   if (opt_why) print_why(opt_why);
   if (errs.n) { fprintf(stderr, "fiat: %.*s", (int)errs.n, errs.d); return 1; }
 
+  if (opt_prov) write_provenance(opt_prov, argv[a], overs, novers);
+  if (opt_prov_note) append_elf_provenance_note(argv[a], overs, novers);
+
   FILE *f = fopen(argv[a+1], "wb");
   if (!f || (out.n && fwrite(out.d, 1, out.n, f) != out.n) || fclose(f)) die((Where){0, 0}, "cannot write output");
   chmod(argv[a+1], 0755);
-
-  if (opt_prov) write_provenance(opt_prov, argv[a], overs, novers);
   if (opt_names) {
     FILE *nf = fopen(opt_names, "w");
     if (nf) {

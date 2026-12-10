@@ -1,0 +1,86 @@
+; elf-seg.fi – Multi-segment static ELF64 executable (W^X: R, RX, RW PT_LOAD + real .bss + section headers).
+;
+; Layer: binary format (target-neutral; requires ELF_MACHINE from lira-*.fi or arch library).
+;
+; Contract – the including program must:
+;   1. Decree `ELF_MACHINE` (62 for x86-64, 183 for AArch64) before `include "elf-seg.fi"`.
+;   2. Emit any read-only data immediately after including `elf-seg.fi` (in `.rodata`).
+;   3. Call `elf.text`, then emit code including the `start:` entry label.
+;   4. Call `elf.data`, then emit writable initialized data.
+;   5. Call `elf.end <bss_size>` at the end of the file (`bss_start` is decreed at `.bss` vaddr).
+;
+; Segments (all 4 KB page-aligned, non-overlapping):
+;   PT_LOAD[0] PF_R       (4): ELF header + program headers + .rodata
+;   PT_LOAD[1] PF_R|PF_X  (5): .text
+;   PT_LOAD[2] PF_R|PF_W  (6): .data (filesz) + .bss (memsz = filesz + bss_size)
+;
+; Section headers (after .data, outside PT_LOAD):
+;   [0] SHT_NULL, [1] .rodata, [2] .text, [3] .data, [4] .bss (SHT_NOBITS), [5] .shstrtab
+
+let BASE = 0x400000
+org BASE
+image:
+
+; Elf64_Ehdr (64 bytes)
+emit 1, 0x7F, "ELF", 2, 1, 1               ; EI_MAG, ELFCLASS64, ELFDATA2LSB, EV_CURRENT
+fill 9                                      ; EI_OSABI..EI_PAD
+emit 2, 2, ELF_MACHINE                      ; e_type = ET_EXEC (2), e_machine
+emit 4, 1                                   ; e_version = EV_CURRENT (1)
+emit 8, start, 64, shdr_start - image       ; e_entry, e_phoff = 64, e_shoff
+emit 4, 0                                   ; e_flags = 0
+emit 2, 64, 56, 3, 64, 6, 5                 ; e_ehsize, e_phentsize, e_phnum=3, e_shentsize, e_shnum=6, e_shstrndx=5
+
+; Elf64_Phdr[0]: R (headers + .rodata)
+emit 4, 1, 4                                ; PT_LOAD (1), PF_R (4)
+emit 8, 0, BASE, BASE, ro_end - image, ro_end - image, 0x1000
+
+; Elf64_Phdr[1]: RX (.text)
+emit 4, 1, 5                                ; PT_LOAD (1), PF_R|PF_X (5)
+emit 8, text_start - image, text_start, text_start, text_end - text_start, text_end - text_start, 0x1000
+
+; Elf64_Phdr[2]: RW (.data + .bss)
+emit 4, 1, 6                                ; PT_LOAD (1), PF_R|PF_W (6)
+emit 8, data_start - image, data_start, data_start, data_end - data_start, (data_end - data_start) + bss_size, 0x1000
+
+fill (0-$) & 15
+ro_start:
+
+@says "close .rodata (R segment) and open page-aligned .text (RX segment)"
+rule elf.text
+    ro_end:
+    fill (0-$) & 0xFFF
+    text_start:
+end
+
+@says "close .text (RX segment) and open page-aligned .data (RW segment)"
+rule elf.data
+    text_end:
+    fill (0-$) & 0xFFF
+    data_start:
+end
+
+@says "emit one 64-byte Elf64_Shdr entry"
+rule elf.shdr name, typ, flags, addr, off, sz, link, info, align, entsz
+    emit 4, name, typ
+    emit 8, flags, addr, off, sz
+    emit 4, link, info
+    emit 8, align, entsz
+end
+
+@says "close .data, reserve bsz bytes of zero-filled .bss at bss_start, and emit section table"
+rule elf.end bsz
+    data_end:
+    bss_start:
+    let bss_size = bsz
+    shstr_start:
+    emit 1, 0, ".rodata", 0, ".text", 0, ".data", 0, ".bss", 0, ".shstrtab", 0
+    shstr_end:
+    fill (0-$) & 7
+    shdr_start:
+    elf.shdr  0, 0, 0, 0,                   0,                   0,                    0, 0,  0, 0
+    elf.shdr  1, 1, 2, ro_start,            ro_start - image,    ro_end - ro_start,    0, 0, 16, 0
+    elf.shdr  9, 1, 6, text_start,          text_start - image,  text_end - text_start,0, 0, 16, 0
+    elf.shdr 15, 1, 3, data_start,          data_start - image,  data_end - data_start,0, 0, 16, 0
+    elf.shdr 21, 8, 3, bss_start,           data_end - image,    bss_size,             0, 0, 16, 0
+    elf.shdr 26, 3, 0, 0,                   shstr_start - image, shstr_end - shstr_start, 0, 0, 1, 0
+end

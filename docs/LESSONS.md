@@ -34,3 +34,7 @@ Recurring pitfalls and their recoveries. Read before starting work; add an entry
 
 - **Check native library register names against Lira's `r0`–`r6` / `s0`–`s4` before finalizing.** Naming AArch64 32-bit FP registers `s0`–`s31` broke `lib/lira-a64.fi` (`s0 decreed twice`). Naming them `f0`–`f31` (alongside `d0`–`d31`) avoids the collision cleanly.
   - Learned during M4 (`lib/a64.fi`).
+
+- **Inside a rule body, `$` is the start of the rule invocation, not the mid-rule byte cursor.** In `lib/elf-obj.fi`, calling `obj.rel $ - text_start` after `emit 1, 0xE8` recorded the relocation at the `0xE8` opcode byte instead of the 4-byte displacement, causing a runtime segfault after linking.
+  - Do: compute explicit offsets from `$` (e.g. `($ + 1) - text_start`) when emitting multi-part instructions with relocations inside one rule.
+  - Learned during M5 (`lib/elf-obj.fi`).

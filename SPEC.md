@@ -408,6 +408,8 @@ Any word is allowed. These have agreed meanings:
 - the output's size and SHA-256;
 - for **every output byte exactly once**: offset, address, and the chain from source line through each rule, with annotations.
 
+`fiat --provenance-note` embeds the same deterministic JSON record as a non-alloc `SHT_NOTE` section named `.note.fiat.provenance` (`Elf64_Nhdr` owner `"FIAT"`, `n_type = 1`) inside an ELF64 output without altering any `PT_LOAD` segment or virtual address. It is strictly opt-in.
+
 So any byte can be followed to the source line, the rule, and the page of the manual it came from. `spikes/observe.py` checks that the ranges cover the output with no gap or overlap. **Implemented in `seed/fiat0.c`.** Opt-in embedding in the binary as a note section, and DWARF: milestone M5.
 
 ## 14. Disassembly: rules run backwards
