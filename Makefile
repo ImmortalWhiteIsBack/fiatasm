@@ -12,7 +12,7 @@ build/fiat0: seed/fiat0.c
 build/fiat0-san: seed/fiat0.c
 	$(CC) -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@ $<
 smoke: lux                              # needs no Python
-check: fiat0 lint conform fiat selfhost cross isa elfcheck libfiat search m7 m8 wave3 lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse
+check: fiat0 lint conform fiat selfhost cross isa elfcheck libfiat search m7 m8 wave3 wave6 lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse
 	@echo ALL GREEN
 conform: fiat0
 	python3 tests/run.py $(F)
@@ -113,9 +113,11 @@ m8: build/fiat0 build/fiatd build/fiat-client
 	python3 spikes/m8_check.py
 wave3: build/fiat0 build/fiat-x64
 	python3 spikes/wave3_check.py
+wave6: build/fiat0
+	python3 spikes/lsp_check.py
 clean:
 	rm -rf build
 build/memcheck-x64 build/memcheck-a64: src/*.fi spikes/memcheck.fi
 build/lexdump-x64 build/lexdump-a64: src/*.fi spikes/lexdump.fi
 build/blockdump-x64 build/blockdump-a64: src/*.fi spikes/blockdump.fi
-.PHONY: fiat0 smoke check lint isa elfcheck libfiat search m7 m8 wave3 conform fiat selfhost cross lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse clean
+.PHONY: fiat0 smoke check lint isa elfcheck libfiat search m7 m8 wave3 wave6 conform fiat selfhost cross lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse clean

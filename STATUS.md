@@ -20,6 +20,7 @@ Single source of truth for what is true of the codebase right now. Update this f
 | M8. Network (`fiatd` daemon) | **done** | `src/fiatd.c` (Unix socket 0600, framed binary protocol SPEC §10.4, multi-threaded per-client `libfiat` isolation, comment-insensitive early cutoff) + `src/fiatc.c` (in-process fallback on ABI mismatch or daemon death), verified by `spikes/m8_check.py` |
 | Wave 1. RISC-V 64 (`rv64`) | **done** | `lib/rv64.fi` (all rules `@from`), `lib/lira-rv64.fi`, `src/fiat-rv64.fi` (31,532 bytes, core unchanged); 94/94 conformance pass under `qemu-riscv64-static`; 6,696 semantics cases pass; all 9 routes `{x64, a64, rv64} × {x64, a64, rv64}` byte-identical |
 | Wave 3. WebAssembly 2.0 & eBPF | **done** | `lib/wasm.fi` (full i32/i64/memory/table/import/conversion ops, validated & executed in Node.js) and `lib/ebpf.fi` (RFC 9669 ALU64/ALU32/LDDW/LDX/STX/JMP/CALL/EXIT, `EM_BPF` ELF64 `.o` + RFC 9669 VM), all rules `@from`, verified by `spikes/wave3_check.py` |
+| Wave 6. Editor service (LSP) & lifter | **done** | `tools/fiat_lsp.py` (LSP 3.17 over `fiat0 --session`, 8.6 ms edit-to-bytes latency < 20 ms, live diagnostics, hover `@says`/`@from`, go-to-definition) and `tools/lift.py` (x86-64 -> portable Lira -> AArch64 & RISC-V 64, 100/100 inputs agree), verified by `spikes/lsp_check.py` |
 
 ## Implementations
 
