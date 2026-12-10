@@ -49,6 +49,29 @@ settle:
     jmp .init_it
 
 .init_done:
+    if HAS_MEMO
+        ld r0, [ctx + CTX_MEMO_BASE]
+        jeq r0, 0, .no_memo_init
+        mov r0, s1
+        call memo_begin_build
+        ; Count top-level non-rule/shape cells
+        set r1, 0
+        set r2, 0
+        mov r3, s0
+    .cnt_cells:
+        jae r2, s1, .cnt_done
+        ld r4, [r3 + NODE_K]
+        jeq r4, NODE_RULE, .cnt_next
+        jeq r4, NODE_SHAPE, .cnt_next
+        add r1, 1
+    .cnt_next:
+        add r3, NODE_SIZE
+        add r2, 1
+        jmp .cnt_cells
+    .cnt_done:
+        st [ctx + CTX_MEMO_CELLS], r1
+    .no_memo_init:
+    end
     set s3, 0                               ; s3 = quiet rounds counter
 
 .round_loop:
@@ -79,6 +102,23 @@ settle:
     as r1, t.ptr
     set r2, Shape.older, r1
 .no_lo:
+    if HAS_MEMO
+        ld r0, [ctx + CTX_MEMO_BASE]
+        jeq r0, 0, .no_sh_init
+        set r0, 0xcbf29ce484222325
+        ld r4, [ctx + CTX_OVERSHAPES]
+    .ov_sh_loop:
+        jeq r4, 0, .ov_sh_done
+        push r4
+        ld r1, [r4 + SH_HASH]
+        call memo_fnv_u64
+        pop r4
+        ld r4, [r4 + SH_OLDER]
+        jmp .ov_sh_loop
+    .ov_sh_done:
+        st [ctx + CTX_MEMO_SHHASH], r0
+    .no_sh_init:
+    end
     ; Notify host trace device of new round if slot 8 (DEV_TRACE) is populated
     ld r0, [ctx + 8*DEV_TRACE]
     jeq r0, 0, .no_tr_round
@@ -121,6 +161,10 @@ settle:
     st [ctx + CTX_AT_FILE], r0
     get r0, r5, Node.line
     st [ctx + CTX_AT_LINE], r0
+    if HAS_MEMO
+        ld r0, [ctx + CTX_POS]
+        st [ctx + CTX_CELL_POS0], r0
+    end
 
     ; Emit TRACE_ENTER (kind=0, cell) if DEV_TRACE is populated
     ld r0, [ctx + 8*DEV_TRACE]
@@ -169,6 +213,146 @@ settle:
     call shape_window
     pop r6
     pop r5
+
+    if HAS_MEMO
+        ld r1, [ctx + CTX_MEMO_BASE]
+        jeq r1, 0, .no_memo_cell
+        ; r0 = matched_sh (0 or 1), r5 = Node*, r6 = Win*
+        push r0                             ; [matched_sh]
+        push r5                             ; [matched_sh, Node*]
+        push r6                             ; [matched_sh, Node*, Win*]
+        ; span_len = matched_sh ? w->used : 1
+        set r1, 1
+        jeq r0, 0, .mc_got_span
+        ld r1, [r6 + WIN_USED]
+    .mc_got_span:
+        push r1                             ; [matched_sh, Node*, Win*, span_len]
+        ; Compute fl_hash from CTX_MEMO_CFLS[s4]
+        set r2, 0xcbf29ce484222325          ; fl_hash
+        ld r3, [ctx + CTX_MEMO_CFLN]
+        jae s4, r3, .mc_fl_done
+        mov r3, s4
+        shl r3, 3
+        ld r4, [ctx + CTX_MEMO_CFLS]
+        add r3, r4
+        ld r4, [r3 + 0]                     ; CellFloor* cf
+    .mc_fl_loop:
+        jeq r4, 0, .mc_fl_done
+        push r4
+        push r2
+        ld r0, [r4 + CFL_SUF]
+        call cstr_len
+        mov r2, r0
+        pop r0                              ; fl_hash
+        pop r4
+        push r4
+        ld r1, [r4 + CFL_SUF]
+        call memo_fnv_bytes
+        pop r4
+        push r4
+        ld r1, [r4 + CFL_FL]
+        ld r1, [r1 + SYM_FLOOR]
+        call memo_fnv_u64
+        mov r2, r0
+        pop r4
+        ld r4, [r4 + CFL_NEXT]
+        jmp .mc_fl_loop
+    .mc_fl_done:
+        push r2                             ; [matched_sh, Node*, Win*, span_len, fl_hash]
+        ; Compute mh = matched_sh ? fnv(sh_hash, w->shape->hash) : sh_hash
+        ld r0, [ctx + CTX_MEMO_SHHASH]
+        ld r3, [r6 + WIN_SHAPE]
+        ; Recover matched_sh from stack? Easier: check if r1 (span_len) vs matched_sh:
+        pop r2                              ; fl_hash
+        pop r1                              ; span_len
+        pop r6                              ; Win*
+        pop r5                              ; Node*
+        pop r4                              ; matched_sh
+        push r4                             ; [matched_sh]
+        push r5                             ; [matched_sh, Node*]
+        push r6                             ; [matched_sh, Node*, Win*]
+        push r1                             ; [matched_sh, Node*, Win*, span_len]
+        push r2                             ; [matched_sh, Node*, Win*, span_len, fl_hash]
+        jeq r4, 0, .mc_no_shid
+        ld r1, [r6 + WIN_SHAPE]
+        ld r1, [r1 + SH_HASH]
+        call memo_fnv_u64
+    .mc_no_shid:
+        mov r2, r0                          ; mh
+        pop r3                              ; fl_hash
+        pop r1                              ; span_len
+        pop r6                              ; Win*
+        pop r5                              ; Node*
+        pop r4                              ; matched_sh
+        push r4                             ; [matched_sh]
+        push r5                             ; [matched_sh, Node*]
+        push r6                             ; [matched_sh, Node*, Win*]
+        push r1                             ; [matched_sh, Node*, Win*, span_len]
+        mov r0, r5                          ; Node*
+        call memo_cell_key                  ; r0 = key
+        push r0                             ; [matched_sh, Node*, Win*, span_len, key]
+        call memo_lookup
+        jeq r0, 0, .mc_miss
+        ; Memo HIT!
+        call memo_replay
+        ld r0, [ctx + CTX_MEMO_REUSE]
+        add r0, 1
+        st [ctx + CTX_MEMO_REUSE], r0
+        pop r0                              ; discard key
+        pop r1                              ; span_len
+        pop r6                              ; discard Win*
+        pop r5                              ; discard Node*
+        pop r4                              ; discard matched_sh
+        add s4, r1
+        jmp .cell_org
+    .mc_miss:
+        call memo_c_reset
+        ld r0, [ctx + CTX_OUT + BUF_LEN]
+        push r0                             ; [..., span_len, key, out0]
+        ld r0, [ctx + CTX_ERRS + BUF_LEN]
+        push r0                             ; [..., span_len, key, out0, err0]
+        set r0, 1
+        st [ctx + CTX_MEMO_REC], r0
+        ; Recover matched_sh, Node*, Win* without losing out0/err0/key/span_len
+        pop r2                              ; err0
+        pop r1                              ; out0
+        pop r0                              ; key
+        pop r3                              ; span_len
+        pop r6                              ; Win*
+        pop r5                              ; Node*
+        pop r4                              ; matched_sh
+        push r3                             ; [span_len]
+        push r0                             ; [span_len, key]
+        push r1                             ; [span_len, key, out0]
+        push r2                             ; [span_len, key, out0, err0]
+        jeq r4, 0, .mc_exec_plain
+        mov r0, r6
+        set r1, 0
+        call apply_shape
+        jmp .mc_after_exec
+    .mc_exec_plain:
+        mov r0, r5
+        set r1, 0
+        ld r2, [ctx + CTX_POS]
+        lea r3, str_empty
+        set r4, 0
+        call exec_node
+    .mc_after_exec:
+        set r0, 0
+        st [ctx + CTX_MEMO_REC], r0
+        ld r0, [ctx + CTX_MEMO_EXEC]
+        add r0, 1
+        st [ctx + CTX_MEMO_EXEC], r0
+        pop r2                              ; err0
+        pop r1                              ; out0
+        pop r0                              ; key
+        call memo_save
+        pop r1                              ; span_len
+        add s4, r1
+        jmp .cell_org
+    .no_memo_cell:
+    end
+
     jeq r0, 0, .cell_exec
 
     ; Shape matched!
@@ -267,6 +451,15 @@ settle:
     as r2, *Shape
     set r2, Shape.older, r1
 .rs_next:
+    if HAS_MEMO
+        ld r0, [ctx + CTX_MEMO_BASE]
+        jeq r0, 0, .rs_no_hash
+        ld r0, [ctx + CTX_MEMO_SHHASH]
+        ld r1, [r1 + SH_HASH]
+        call memo_fnv_u64
+        st [ctx + CTX_MEMO_SHHASH], r0
+    .rs_no_hash:
+    end
     add s4, 1
     jmp .cell_loop
 
@@ -418,6 +611,26 @@ settle:
 .inc_quiet:
     add s3, 1
     jle s3, 64, .round_loop
+    if HAS_MEMO
+        ld r0, [ctx + CTX_MEMO_BASE]
+        jeq r0, 0, .cf_no_memo
+        call memo_evict
+        ld r0, [ctx + 8*DEV_TRACE]
+        jeq r0, 0, .cf_no_memo
+        set r0, TRACE_MEMO_STATS
+        st [ctx + CTX_TRACE_BUF + 0], r0
+        ld r0, [ctx + CTX_MEMO_CELLS]
+        st [ctx + CTX_TRACE_BUF + 8], r0
+        ld r0, [ctx + CTX_MEMO_EXEC]
+        st [ctx + CTX_TRACE_BUF + 16], r0
+        ld r0, [ctx + CTX_MEMO_REUSE]
+        st [ctx + CTX_TRACE_BUF + 24], r0
+        mov r0, ctx
+        add r0, CTX_TRACE_BUF
+        set r1, 32
+        dev DEV_TRACE
+    .cf_no_memo:
+    end
     set r0, 0
     set r1, 0
     lea r2, str_counterfeit
@@ -464,6 +677,26 @@ settle:
     jmp .tr_bkt
 
 .done_ret:
+    if HAS_MEMO
+        ld r0, [ctx + CTX_MEMO_BASE]
+        jeq r0, 0, .ret_no_memo
+        call memo_evict
+        ld r0, [ctx + 8*DEV_TRACE]
+        jeq r0, 0, .ret_no_memo
+        set r0, TRACE_MEMO_STATS
+        st [ctx + CTX_TRACE_BUF + 0], r0
+        ld r0, [ctx + CTX_MEMO_CELLS]
+        st [ctx + CTX_TRACE_BUF + 8], r0
+        ld r0, [ctx + CTX_MEMO_EXEC]
+        st [ctx + CTX_TRACE_BUF + 16], r0
+        ld r0, [ctx + CTX_MEMO_REUSE]
+        st [ctx + CTX_TRACE_BUF + 24], r0
+        mov r0, ctx
+        add r0, CTX_TRACE_BUF
+        set r1, 32
+        dev DEV_TRACE
+    .ret_no_memo:
+    end
     pop s4
     pop s3
     pop s2

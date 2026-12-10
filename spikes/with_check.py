@@ -144,7 +144,7 @@ op 9
     assert any('ov1.fi' in p for p in prov.get('inputs', {})), f'ov1.fi missing from provenance inputs: {prov.get("inputs")}'
 
     # 8. --session mode handles adding, editing, and removing `with` overlays cleanly.
-    p = subprocess.Popen([os.path.join(ROOT, 'build', 'fiat-session'), '--session'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    p = subprocess.Popen([os.path.join(ROOT, 'build', 'fiat'), '--session'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     def session_put(path, text):
         b = text.encode()
         p.stdin.write(f'PUT {path} {len(b)}\n'.encode() + b)

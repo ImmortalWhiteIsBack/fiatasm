@@ -34,7 +34,7 @@
 #define VFILE_BASE    0x20000000LL
 #define MAX_VOPEN     64
 
-enum { TRACE_ROUND = 1, TRACE_RELOC = 2, TRACE_NAME = 3 };
+enum { TRACE_ROUND = 1, TRACE_RELOC = 2, TRACE_NAME = 3, TRACE_MEMO_STATS = 9 };
 
 typedef struct { uint8_t *d; size_t n, cap; } Buf;
 static void buf_reset(Buf *b) { b->n = 0; }
@@ -115,9 +115,13 @@ struct fiat {
   Buf cur_out;
   NameRec *cur_names; int nnames, name_cap;
   RelocRec *cur_relocs; int nrelocs, reloc_cap;
-  int64_t rounds, cells, executed;
+  int64_t rounds, cells, executed, reused;
   void **allocs; int nallocs, alloc_cap;
   void *slabs[4]; size_t slab_sz[4]; int slab_used;
+  /* Persistent SPEC §10.1 cell memo region (enabled via fiat_memo_enable) */
+  void *memo_mem;
+  size_t memo_sz;
+  int memo_on;
   jmp_buf jmp;
   int exit_hit;
   int64_t exit_code;
@@ -342,6 +346,10 @@ static int64_t host_trace(const void *record, int64_t n) {
     char *copy = malloc(nl + 1);
     memcpy(copy, np, nl); copy[nl] = 0;
     f->cur_names[f->nnames++] = (NameRec){copy, r[1], r[2]};
+  } else if (r[0] == TRACE_MEMO_STATS && n >= 32) {
+    f->cells = r[1];
+    f->executed = r[2];
+    f->reused = r[3];
   }
   return 0;
 }
@@ -429,7 +437,7 @@ int64_t fiat_build_argv(fiat *f, int argc, const char *const *argv) {
   if (!f || argc < 1 || argc > 63) return 1;
   buf_reset(&f->diag);
   free_build_scratch(f);
-  f->rounds = f->cells = f->executed = 0;
+  f->rounds = f->cells = f->executed = f->reused = 0;
   f->exit_hit = 0;
   f->exit_code = 0;
   for (int i = 0; i < argc; i++) f->argv[i] = argv[i];
@@ -450,6 +458,10 @@ int64_t fiat_build_argv(fiat *f, int argc, const char *const *argv) {
   d->mem   = host_mem;
   d->dir   = host_dir;
   d->trace = host_trace;
+  if (f->memo_on && f->memo_mem) {
+    *(int64_t *)((uint8_t *)ctx_page + 0x560) = (int64_t)(intptr_t)f->memo_mem;
+    *(int64_t *)((uint8_t *)ctx_page + 0x568) = (int64_t)f->memo_sz;
+  }
 
   fiat *prev_tls = tls_fiat;
   tls_fiat = f;
@@ -463,8 +475,8 @@ int64_t fiat_build_argv(fiat *f, int argc, const char *const *argv) {
   /* Format stats */
   buf_reset(&f->stats);
   char sbuf[128];
-  snprintf(sbuf, sizeof sbuf, "rounds %lld\ncells %lld\nexecuted %lld\nreused 0\n",
-           (long long)f->rounds, (long long)f->cells, (long long)f->executed);
+  snprintf(sbuf, sizeof sbuf, "rounds %lld\ncells %lld\nexecuted %lld\nreused %lld\n",
+           (long long)f->rounds, (long long)f->cells, (long long)f->executed, (long long)f->reused);
   buf_puts(&f->stats, sbuf);
 
   int64_t rc = 0;
@@ -519,6 +531,42 @@ int64_t fiat_build(fiat *f, const char *root) {
   return fiat_build_argv(f, ac, av);
 }
 
+void fiat_memo_enable(fiat *f, int on) {
+  if (!f) return;
+  if (on && !f->memo_mem) {
+    size_t sz = 32u << 20;
+    void *m = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m != MAP_FAILED) { f->memo_mem = m; f->memo_sz = sz; }
+  }
+  f->memo_on = (on && f->memo_mem) ? 1 : 0;
+}
+
+void fiat_memo_reset(fiat *f) {
+  if (!f || !f->memo_mem) return;
+  int64_t *hdr = (int64_t *)f->memo_mem;
+  int64_t saved_age = hdr[3];
+  memset(hdr, 0, 80);
+  hdr[3] = saved_age;
+}
+
+void fiat_memo_maxage(fiat *f, int64_t max_age) {
+  if (!f || !f->memo_mem) return;
+  ((int64_t *)f->memo_mem)[3] = max_age;
+}
+
+int64_t fiat_memo_count(fiat *f) {
+  if (!f || !f->memo_mem) return 0;
+  return ((int64_t *)f->memo_mem)[1];
+}
+
+void fiat_last_counts(fiat *f, int64_t *rounds, int64_t *cells, int64_t *executed, int64_t *reused) {
+  if (!f) return;
+  if (rounds) *rounds = f->rounds;
+  if (cells) *cells = f->cells;
+  if (executed) *executed = f->executed;
+  if (reused) *reused = f->reused;
+}
+
 fiat_bytes fiat_out(fiat *f)        { return f ? (fiat_bytes){f->out.d,    (int64_t)f->out.n}    : (fiat_bytes){0, 0}; }
 fiat_bytes fiat_diag(fiat *f)       { return f ? (fiat_bytes){f->diag.d,   (int64_t)f->diag.n}   : (fiat_bytes){0, 0}; }
 fiat_bytes fiat_names(fiat *f)      { return f ? (fiat_bytes){f->names.d,  (int64_t)f->names.n}  : (fiat_bytes){0, 0}; }
@@ -539,6 +587,7 @@ void fiat_free(fiat *f) {
   free(f->cur_relocs);
   free(f->allocs);
   for (int i = 0; i < 4; i++) free(f->slabs[i]);
+  if (f->memo_mem && f->memo_mem != MAP_FAILED) munmap(f->memo_mem, f->memo_sz);
   buf_free(&f->out);
   buf_free(&f->diag);
   buf_free(&f->names);

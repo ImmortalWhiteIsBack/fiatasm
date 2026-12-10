@@ -779,6 +779,10 @@ parse_blocks:
 
 .emit_rule_node:
     push r5
+    if HAS_MEMO
+        mov r0, r5
+        call memo_hash_rule
+    end
     mov r0, ctx
     add r0, CTX_ARENA_S
     set r1, NODE_SIZE
@@ -1160,6 +1164,10 @@ parse_blocks:
     pop s3
     pop r6
     push r6
+    if HAS_MEMO
+        mov r0, r6
+        call memo_hash_shape
+    end
     mov r0, ctx
     add r0, CTX_ARENA_S
     set r1, NODE_SIZE

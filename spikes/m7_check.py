@@ -10,7 +10,7 @@ import os, random, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIAT = os.path.join(ROOT, 'build', 'fiat')
-FIAT_SESSION = os.path.join(ROOT, 'build', 'fiat-session')
+FIAT_SESSION = FIAT
 TRACE_TOOL = os.path.join(ROOT, 'tools', 'trace.py')
 
 class Session:

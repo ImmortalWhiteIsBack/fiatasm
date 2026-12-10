@@ -9,6 +9,7 @@ include "../lib/lira-a64.fi"
 include "../lib/std.fi"
 include "../lib/macho.fi"
 include "../lib/macos.fi"
+let HAS_MEMO = 0
 include "main.fi"
 
 macho.text_end:

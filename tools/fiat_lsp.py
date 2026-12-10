@@ -12,7 +12,7 @@ import json, os, re, subprocess, sys
 from urllib.parse import urlparse, unquote
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_FIAT = os.path.join(ROOT, 'build', 'fiat-session')
+DEFAULT_FIAT = os.path.join(ROOT, 'build', 'fiat')
 
 def uri_to_path(uri):
     if uri.startswith('file://'):

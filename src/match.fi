@@ -229,9 +229,11 @@ pat_match:
     set r1, VAL_SIZE
     call arena_alloc
     mov r6, r0                              ; temp Val*
+    push r6
     ld r0, [s2 + TOK_V]
     mov r1, r6
     call name_read
+    pop r6
     ld r0, [r6 + VAL_ST]
     jeq r0, VAL_UNK, .cls_fail
     ld r0, [r6 + VAL_CLS]

@@ -292,6 +292,19 @@ eval_binary:
     jmp .ret_int_k
 
 .dispatch:
+    if HAS_MEMO
+        ld r3, [s2 + VAL_K]
+        ld r4, [s3 + VAL_K]
+        mov r0, r3
+        or r0, r4
+        jeq r0, 0, .disp_no_abs
+        jne s1, 1, .disp_abs
+        jeq r3, r4, .disp_no_abs
+    .disp_abs:
+        set r0, 1
+        st [ctx + CTX_MEMO_ABSPOS], r0
+    .disp_no_abs:
+    end
     set r3, 0                               ; result k = 0 for all other ops
     jeq s1, 1, .cmp
     jeq s1, 2, .b_or
@@ -675,10 +688,20 @@ eval_atom:
     pop r2                                  ; index Val*
     ld r0, [r2 + VAL_ST]
     jne r0, VAL_INT, .kl_unk_idx
+    if HAS_MEMO
+        ld r0, [r2 + VAL_K]
+        jeq r0, 0, .kl_idx_noabs
+        set r0, 1
+        st [ctx + CTX_MEMO_ABSPOS], r0
+    .kl_idx_noabs:
+    end
     ld r1, [r2 + VAL_V]                     ; idx
     ld r0, [ctx + CTX_KW_KNOWN]
     jeq s3, r0, .kl_gmem_known
     ; last(G[idx])
+    if HAS_MEMO
+        push r1
+    end
     mov r0, s4
     call gcell_of
     mov r1, r0
@@ -687,6 +710,14 @@ eval_atom:
     call val_copy
     set r0, 0
     st [s1 + VAL_CLS], r0
+    if HAS_MEMO
+        pop r1
+        mov r0, s4
+        set r2, 1
+        mov r3, s1
+        set r4, 1
+        call memo_add_gread
+    end
     jmp .done
 .kl_gmem_known:
     mov r0, s4
@@ -713,6 +744,14 @@ eval_atom:
     call val_copy
     set r0, 0
     st [s1 + VAL_CLS], r0
+    if HAS_MEMO
+        mov r0, s4
+        set r1, 0
+        set r2, 0
+        mov r3, s1
+        set r4, 1
+        call memo_add_gread
+    end
     jmp .done
 .kl_greg_known:
     mov r0, s4
@@ -793,6 +832,10 @@ eval_atom:
     jeq s3, r0, .bi_arg
 
     ; file(path)
+    if HAS_MEMO
+        set r0, 1
+        st [ctx + CTX_MEMO_UNCACH], r0
+    end
     ld r0, [s4 + VAL_ST]
     jne r0, VAL_BYTES, .done
     ld r0, [s4 + VAL_B]
@@ -835,6 +878,15 @@ eval_atom:
     jne r0, VAL_INT, .done
     ld r0, [s4 + VAL_SIZE + VAL_ST]
     jne r0, VAL_INT, .done
+    if HAS_MEMO
+        ld r0, [s4 + VAL_K]
+        ld r1, [s4 + VAL_SIZE + VAL_K]
+        or r0, r1
+        jeq r0, 0, .fits_noabs
+        set r0, 1
+        st [ctx + CTX_MEMO_ABSPOS], r0
+    .fits_noabs:
+    end
     ld r2, [s4 + VAL_V]                     ; n
     ld r3, [s4 + VAL_SIZE + VAL_V]          ; v
     set r0, VAL_INT
@@ -870,6 +922,10 @@ eval_atom:
     jmp .done
 
 .bi_arg:
+    if HAS_MEMO
+        set r0, 1
+        st [ctx + CTX_MEMO_UNCACH], r0
+    end
     ld r0, [s4 + VAL_ST]
     jne r0, VAL_INT, .done
     ld r2, [s4 + VAL_V]                     ; i
@@ -922,6 +978,13 @@ eval_atom:
     pop r2
     ld r0, [r2 + VAL_ST]
     jne r0, VAL_INT, .done
+    if HAS_MEMO
+        ld r0, [r2 + VAL_K]
+        jeq r0, 0, .gmem_noabs
+        set r0, 1
+        st [ctx + CTX_MEMO_ABSPOS], r0
+    .gmem_noabs:
+    end
     mov r0, s3
     ld r1, [r2 + VAL_V]
     mov r2, s1

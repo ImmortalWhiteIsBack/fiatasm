@@ -223,6 +223,7 @@ struct Rule
     field Rule.file  :: t.ptr                   ; source file char*
     field Rule.line  :: t.i64                   ; 1-based line number
     field Rule.head  :: *Sym                    ; Sym* head symbol
+    field Rule.hash  :: t.u64                   ; content hash (used when HAS_MEMO)
 struct.end
 let RULE_PAT   = fld_off[Rule.pat]
 let RULE_NP    = fld_off[Rule.np]
@@ -233,6 +234,7 @@ let RULE_OVER  = fld_off[Rule.over]
 let RULE_FILE  = fld_off[Rule.file]
 let RULE_LINE  = fld_off[Rule.line]
 let RULE_HEAD  = fld_off[Rule.head]
+let RULE_HASH  = fld_off[Rule.hash]
 let RULE_SIZE  = ty_size[Rule]
 
 ; ---- Shape gap forbid (! ...) struct (32 bytes) ----
@@ -273,6 +275,7 @@ struct Shape
     field Shape.gn    :: t.i64                    ; guard token count
     field Shape.body  :: Buf                    ; Buf of body Nodes (24 bytes)
     field Shape.older :: t.ptr                    ; next older Shape*
+    field Shape.hash  :: t.u64                    ; content hash (used when HAS_MEMO)
 struct.end
 let SH_LINES   = fld_off[Shape.lines]
 let SH_NL      = fld_off[Shape.nl]
@@ -280,6 +283,7 @@ let SH_GTOKS   = fld_off[Shape.gtoks]
 let SH_GN      = fld_off[Shape.gn]
 let SH_BODY    = fld_off[Shape.body]
 let SH_OLDER   = fld_off[Shape.older]
+let SH_HASH    = fld_off[Shape.hash]
 let SH_SIZE    = ty_size[Shape]
 
 ; ---- Expression cursor struct (24 bytes) ----
@@ -421,3 +425,27 @@ let TRACE_LEAVE    = 5                      ; [tag, out_off, kind]              
 let TRACE_RULE     = 6                      ; [tag, rule_ptr, head_sym, file, line, is_over]             (48 bytes)
 let TRACE_ANNOT    = 7                      ; [tag, file, line, key_sym, val_ptr, val_len]               (48 bytes)
 let TRACE_FLOOR_Q  = 8                      ; [tag, dyn_path_ptr] -> floor+1 or 0                        (16 bytes)
+let TRACE_MEMO_STATS = 9                    ; [tag, cells, executed, reused]                             (32 bytes)
+
+; ---- SPEC §10.1 incremental cell memo state (0x560..0x680, used when HAS_MEMO) ----
+let CTX_MEMO_BASE   = 0x560                 ; persistent MemoHdr* (0 = memo disabled)
+let CTX_MEMO_SIZE   = 0x568                 ; persistent memo region byte size
+let CTX_CELL_POS0   = 0x570                 ; pos at start of current top-level cell
+let CTX_MEMO_CELLS  = 0x578                 ; count of non-rule/shape top-level cells
+let CTX_MEMO_EXEC   = 0x580                 ; total cells executed across rounds
+let CTX_MEMO_REUSE  = 0x588                 ; total cells replayed from memo across rounds
+let CTX_MEMO_CFLS   = 0x590                 ; CellFloor** indexed by top-level cell
+let CTX_MEMO_CFLN   = 0x598                 ; capacity of CTX_MEMO_CFLS
+let CTX_MEMO_ABSPOS = 0x5A0                 ; 1 if current cell depended on absolute pos
+let CTX_MEMO_FLOWI  = 0x5A8                 ; 1 if current cell incremented flow (label)
+let CTX_MEMO_UNCACH = 0x5B0                 ; 1 if current cell used file()/arg()
+let CTX_MEMO_REC    = 0x5B8                 ; 1 while recording dependencies of a cache miss
+let CTX_MEMO_READS  = 0x5C0                 ; Buf (24B): LiveSymDep array
+let CTX_MEMO_DEFS   = 0x5D8                 ; Buf (24B): LiveSymDep array
+let CTX_MEMO_GREADS = 0x5F0                 ; Buf (24B): LiveGDep array
+let CTX_MEMO_LREADS = 0x608                 ; Buf (24B): LiveGDep array
+let CTX_MEMO_GWRITES = 0x620                ; Buf (24B): LiveGDep array
+let CTX_MEMO_RDEPS  = 0x638                 ; Buf (24B): LiveRDep array
+let CTX_MEMO_FLOORS = 0x650                 ; Buf (24B): LiveFDep array
+let CTX_MEMO_SHHASH = 0x668                 ; u64 running shape-set hash for current round
+

@@ -206,6 +206,13 @@ decree:
     mov s1, r1                              ; s1 = v
     mov s2, r2                              ; s2 = k
     mov s3, r3                              ; s3 = cls
+    if HAS_MEMO
+        mov r0, s0
+        mov r1, s1
+        mov r2, s2
+        mov r3, s3
+        call memo_add_def
+    end
     as s0, *Sym
 
     ld r4, [ctx + CTX_ROUND]
@@ -313,6 +320,12 @@ gcell_of:
 ; greg_read(sym=r0, out_val=r1) – read ghost register if valid in current round & flow. Preserves s0..s4.
 greg_read:
     begin
+    if HAS_MEMO
+        push s0
+        push s1
+        mov s0, r0
+        mov s1, r1
+    end
     as r0, *Sym
     get r2, r0, Sym.ground
     ld r3, [ctx + CTX_ROUND]
@@ -324,16 +337,35 @@ greg_read:
     mov r0, r1
     mov r1, r2
     call val_copy
-    return
+    jmp .done
 .unk:
     mov r0, r1
     call val_zero
+.done:
+    if HAS_MEMO
+        push r6
+        mov r0, s0
+        set r1, 0
+        set r2, 0
+        mov r3, s1
+        set r4, 0
+        call memo_add_gread
+        pop r6
+        pop s1
+        pop s0
+    end
     return
 
 ; gmem_read(sym=r0, idx=r1, out_val=r2) – read ghost memory cell if valid this round. Preserves s0..s4.
 gmem_read:
     begin
     push s0
+    if HAS_MEMO
+        push s1
+        push s2
+        mov s1, r0
+        mov s2, r1
+    end
     mov s0, r2
     call gcell_of                           ; r0 = GCell*
     as r0, *GCell
@@ -343,17 +375,35 @@ gmem_read:
     lea.f r1, r0, GCell.val
     mov r0, s0
     call val_copy
-    pop s0
-    return
+    jmp .done
 .unk:
     mov r0, s0
     call val_zero
+.done:
+    if HAS_MEMO
+        push r6
+        mov r0, s1
+        mov r1, s2
+        set r2, 1
+        mov r3, s0
+        set r4, 0
+        call memo_add_gread
+        pop r6
+        pop s2
+        pop s1
+    end
     pop s0
     return
 
 ; name_read(sym=r0, out_val=r1) – read regular symbol or ghost register. Preserves s0..s4.
 name_read:
     begin
+    if HAS_MEMO
+        push s0
+        push s1
+        mov s0, r0
+        mov s1, r1
+    end
     as r0, *Sym
     get r2, r0, Sym.ghost
     jne r2, 0, .is_ghost
@@ -366,13 +416,27 @@ name_read:
     mov r0, r1
     mov r1, r2
     call val_copy
-    return
+    jmp .done
 .is_ghost:
     call greg_read
+    if HAS_MEMO
+        pop s1
+        pop s0
+    end
     return
 .unk:
     mov r0, r1
     call val_zero
+.done:
+    if HAS_MEMO
+        push r6
+        mov r0, s0
+        mov r1, s1
+        call memo_add_read
+        pop r6
+        pop s1
+        pop s0
+    end
     return
 
 ; ---- String constants ----
