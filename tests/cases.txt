@@ -784,4 +784,7 @@ emit 1, len(arg(missing))
 === file-non-bytes
 emit 1, len(file(123))
 --- ! unknown
+=== file-missing
+emit 1, len(file("no_such_file_xyz"))
+--- ! no_such_file_xyz
 

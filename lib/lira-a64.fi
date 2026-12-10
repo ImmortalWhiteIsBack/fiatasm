@@ -187,12 +187,12 @@ rule sys.write => l.sys 64                  ; write(fd, buf, n)
 rule sys.close => l.sys 57                  ; close(fd)
 rule sys.exit  => l.sys 93                  ; exit(code)
 
-@says "open(path, flags) -> openat(AT_FDCWD=-100, path, flags, mode=0644)"
+@says "open(path, flags) -> openat(AT_FDCWD=-100, path, flags, mode=0755)"
 rule sys.open
     mov r2, r1
     mov r1, r0
     mov r0, -100
-    mov r3, 420                             ; 0644 (rw-r--r--)
+    mov r3, 493                             ; 0755 (rwxr-xr-x)
     l.sys 56                                ; __NR_openat
 end
 

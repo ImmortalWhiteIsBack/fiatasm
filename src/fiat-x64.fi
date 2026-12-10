@@ -1,0 +1,14 @@
+; fiat-x64.fi – Self-hosted Fiat assembler targeting x86-64 Linux (PLAN M1/M2).
+;
+; Layer: top-level executable composition (lira-x64 + std + elf + linux + core).
+; Build: build/fiat0 src/fiat-x64.fi build/fiat-x64
+
+include "../lib/lira-x64.fi"
+include "../lib/std.fi"
+include "../lib/elf.fi"
+include "../lib/linux.fi"
+include "main.fi"
+
+image_end:
+org image_end + 8192
+bss_end:

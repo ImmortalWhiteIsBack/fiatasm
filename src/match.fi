@@ -1,0 +1,1375 @@
+; match.fi – Pattern matching, capture substitution (`inst`), and shape matching (PLAN M1 step 5).
+;
+; Layer: portable Lira (names only r0..r6, s0..s4, ctx).
+; Depends on: `dev.fi`, `state.fi`, `mem.fi`, `lex.fi`, `block.fi`, `name.fi`, `expr.fi`.
+;
+; Calling convention:
+;   All public functions preserve s0..s4 and clobber only r0..r6.
+;
+; Public functions:
+;   cap_lookup(caps=r0, sym=r1) -> r0 (Cap* or 0)
+;   cap_bind(caps=r0, sym=r1, toks=r2, nt=r3) -> r0 (Cap*)
+;   cap_hold(caps=r0, sym=r1, items=r2, ni=r3) -> r0 (Cap*)
+;   path_sub(path=r0, n=r1) -> r0 (char* "path.n" on arena S)
+;   pat_match(pat=r0, np=r1, toks=r2, nt=r3, caps_ptr=r4) -> r0 (1 if match, else 0)
+;   inst_toks(toks=r0, nt=r1, caps=r2, hasd=r3, d=r4, path=r5, out_nt_ptr=r6) -> r0 (Tok*)
+;   shape_window(items=r0, n=r1, out_win=r2) -> r0 (1 if shape matched, else 0)
+
+; ---- Capture list helpers ----
+
+; cap_lookup(caps=r0, sym=r1) -> r0 (Cap* or 0). Preserves s0..s4.
+cap_lookup:
+    begin
+.loop:
+    jeq r0, 0, .done
+    ld r2, [r0 + CAP_NAME]
+    jeq r2, r1, .done
+    ld r0, [r0 + CAP_NEXT]
+    jmp .loop
+.done:
+    return
+
+; cap_bind(caps=r0, sym=r1, toks=r2, nt=r3) -> r0 (new Cap* on arena S). Preserves s0..s4.
+cap_bind:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0
+    mov s1, r1
+    mov s2, r2
+    mov s3, r3
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, CAP_SIZE
+    call arena_alloc
+    st [r0 + CAP_NAME], s1
+    st [r0 + CAP_TOKS], s2
+    st [r0 + CAP_NT], s3
+    st [r0 + CAP_NEXT], s0
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; cap_hold(caps=r0, sym=r1, items=r2, ni=r3) -> r0 (new Cap* on arena S holding Item*). Preserves s0..s4.
+cap_hold:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0
+    mov s1, r1
+    mov s2, r2
+    mov s3, r3
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, CAP_SIZE
+    call arena_alloc
+    st [r0 + CAP_NAME], s1
+    st [r0 + CAP_ITEMS], s2
+    st [r0 + CAP_NI], s3
+    st [r0 + CAP_NEXT], s0
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- Invocation path builder ----
+
+; fmt_u64_buf(buf=r0, n=r1) -> r0 (number of digits written). Preserves s0..s4.
+fmt_u64_buf:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r0                              ; dst buf
+    mov s1, r1                              ; n
+    mov s2, ctx
+    add s2, 160
+    add s2, 31
+    set r2, 0
+    st1 [s2 + 0], r2
+    jne s1, 0, .loop
+    sub s2, 1
+    set r2, '0'
+    st1 [s2 + 0], r2
+    jmp .copy
+.loop:
+    jeq s1, 0, .copy
+    mov r0, s1
+    set r1, 10
+    rem r0, r1
+    div s1, r1
+    add r0, '0'
+    sub s2, 1
+    st1 [s2 + 0], r0
+    jmp .loop
+.copy:
+    mov r0, s2
+    call cstr_len
+    mov s1, r0                              ; len
+    mov r0, s0
+    mov r1, s2
+    mov r2, s1
+    call mem_copy
+    mov r0, s1
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; path_sub(path=r0, n=r1) -> r0 (char* "path.n" on arena S). Preserves s0..s4.
+path_sub:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0                              ; path
+    mov s1, r1                              ; n
+    call cstr_len
+    mov s2, r0                              ; path len
+    mov r1, s2
+    add r1, 24                              ; room for "." + digits + NUL
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    call arena_alloc
+    mov s3, r0                              ; dst
+    mov r1, s0
+    mov r2, s2
+    call mem_copy
+    mov r0, s3
+    add r0, s2
+    set r1, '.'
+    st1 [r0 + 0], r1
+    add r0, 1
+    mov r1, s1
+    call fmt_u64_buf
+    ; arena_alloc already zero-terminated dst
+    mov r0, s3
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- Pattern matcher (SPEC §5) ----
+
+; pat_match(pat=r0, np=r1, toks=r2, nt=r3, caps_ptr=r4) -> r0 (1 if match, 0 if not). Preserves s0..s4.
+pat_match:
+    begin
+    jne r1, 0, .has_pat
+    ; np == 0: match iff nt == 0
+    jne r3, 0, .ret0
+    set r0, 1
+    return
+.has_pat:
+    jeq r3, 0, .ret0
+
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; Pat* p
+    mov s1, r1                              ; np
+    mov s2, r2                              ; Tok* t
+    mov s3, r3                              ; nt
+    mov s4, r4                              ; Cap** caps_ptr
+
+    ; Literal match?
+    ld r0, [s0 + PAT_LIT]
+    jeq r0, 0, .not_lit
+    mov r0, s2
+    set r1, 1
+    mov r2, s0
+    add r2, PAT_TOK
+    set r3, 1
+    call tok_same
+    jeq r0, 0, .fail
+    mov r0, s0
+    add r0, PAT_SIZE
+    mov r1, s1
+    sub r1, 1
+    mov r2, s2
+    add r2, TOK_SIZE
+    mov r3, s3
+    sub r3, 1
+    mov r4, s4
+    call pat_match
+    jmp .exit
+
+.not_lit:
+    ld r5, [s4 + 0]                         ; was = *caps_ptr
+    ld r0, [s0 + PAT_CLS]
+    jeq r0, 0, .wild
+
+    ; Class-constrained single-ID capture `x:CLASS`
+    ld r1, [s2 + TOK_K]
+    jne r1, TOK_ID_K, .fail
+    push r5                                 ; save was
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, VAL_SIZE
+    call arena_alloc
+    mov r6, r0                              ; temp Val*
+    ld r0, [s2 + TOK_V]
+    mov r1, r6
+    call name_read
+    ld r0, [r6 + VAL_ST]
+    jeq r0, VAL_UNK, .cls_fail
+    ld r0, [r6 + VAL_CLS]
+    ld r1, [s0 + PAT_CLS]
+    jne r0, r1, .cls_fail
+    pop r5                                  ; was
+    push r5
+    mov r0, r5
+    ld r1, [s0 + PAT_CAP]
+    mov r2, s2
+    set r3, 1
+    call cap_bind
+    st [s4 + 0], r0
+    mov r0, s0
+    add r0, PAT_SIZE
+    mov r1, s1
+    sub r1, 1
+    mov r2, s2
+    add r2, TOK_SIZE
+    mov r3, s3
+    sub r3, 1
+    mov r4, s4
+    call pat_match
+    pop r5                                  ; was
+    jne r0, 0, .exit
+    st [s4 + 0], r5
+    jmp .fail
+.cls_fail:
+    pop r5
+    jmp .fail
+
+.wild:
+    ; Wildcard capture: 1+ tokens, balanced () and [], no comma at depth 0, shortest first
+    push r5                                 ; stack: [was]
+    set r5, 0                               ; e = 0
+    set r6, 0                               ; d = 0
+.wild_loop:
+    jae r5, s3, .wild_fail
+    mov r0, r5
+    mul r0, TOK_SIZE
+    add r0, s2                              ; &t[e]
+    ld r1, [r0 + TOK_K]
+    jne r1, TOK_OP_K, .wild_adv
+    ld r1, [r0 + TOK_V]
+    ld r2, [ctx + CTX_OP_LP]
+    jeq r1, r2, .w_inc
+    ld r2, [ctx + CTX_OP_LB]
+    jeq r1, r2, .w_inc
+    ld r2, [ctx + CTX_OP_RP]
+    jeq r1, r2, .w_dec
+    ld r2, [ctx + CTX_OP_RB]
+    jeq r1, r2, .w_dec
+    ld r2, [ctx + CTX_OP_COMMA]
+    jne r1, r2, .wild_adv
+    jeq r6, 0, .wild_fail                   ; comma at depth 0 stops capture
+    jmp .wild_adv
+.w_inc:
+    add r6, 1
+    jmp .wild_adv
+.w_dec:
+    jeq r6, 0, .wild_fail                   ; unmatched closing bracket
+    sub r6, 1
+.wild_adv:
+    add r5, 1                               ; e++
+    jne r6, 0, .wild_loop
+
+    ; Depth 0: try binding [t, t+e) and recursing
+    pop r0                                  ; was
+    push r0
+    push r5                                 ; save e
+    push r6                                 ; save d (0)
+    ld r1, [s0 + PAT_CAP]
+    mov r2, s2
+    mov r3, r5
+    call cap_bind
+    st [s4 + 0], r0
+    mov r0, s0
+    add r0, PAT_SIZE
+    mov r1, s1
+    sub r1, 1
+    pop r6
+    pop r5
+    push r5
+    push r6
+    mov r2, r5
+    mul r2, TOK_SIZE
+    add r2, s2
+    mov r3, s3
+    sub r3, r5
+    mov r4, s4
+    call pat_match
+    pop r6
+    pop r5
+    jne r0, 0, .wild_ok
+    pop r1                                  ; was
+    push r1
+    st [s4 + 0], r1
+    jmp .wild_loop
+
+.wild_ok:
+    pop r1                                  ; discard was
+    set r0, 1
+    jmp .exit
+.wild_fail:
+    pop r1                                  ; discard was
+.fail:
+    set r0, 0
+.exit:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+.ret0:
+    set r0, 0
+    return
+
+; ---- Token instantiation (captures, $, .locals) ----
+
+; tok_is_edge(tok=r0) -> r0 (1 if OP ',', '[', or ']'). Preserves s0..s4.
+tok_is_edge:
+    begin
+    ld r1, [r0 + TOK_K]
+    jne r1, TOK_OP_K, .no
+    ld r1, [r0 + TOK_V]
+    ld r2, [ctx + CTX_OP_COMMA]
+    jeq r1, r2, .yes
+    ld r2, [ctx + CTX_OP_LB]
+    jeq r1, r2, .yes
+    ld r2, [ctx + CTX_OP_RB]
+    jeq r1, r2, .yes
+.no:
+    set r0, 0
+    return
+.yes:
+    set r0, 1
+    return
+
+; inst_toks(toks=r0, nt=r1, caps=r2, hasd=r3, d=r4, path=r5, out_nt_ptr=r6) -> r0 (Tok*). Preserves s0..s4.
+inst_toks:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    push r6                                 ; [out_nt_ptr]
+    push r5                                 ; [out_nt_ptr, path]
+    push r4                                 ; [out_nt_ptr, path, d]
+    push r3                                 ; [out_nt_ptr, path, d, hasd]
+    mov s0, r0                              ; toks
+    mov s1, r1                              ; nt
+    mov s2, r2                              ; caps
+
+    ; Allocate o[nt + 1] on arena S
+    mov r1, s1
+    add r1, 1
+    mul r1, TOK_SIZE
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    call arena_alloc
+    mov s3, r0                              ; s3 = Tok* o
+    set s4, 0                               ; s4 = extra tokens from GRP
+
+    set r5, 0                               ; i = 0
+.loop:
+    jae r5, s1, .pass2
+    mov r6, r5
+    mul r6, TOK_SIZE
+    mov r0, s3
+    add r0, r6                              ; dst = &o[i]
+    mov r1, s0
+    add r1, r6                              ; src = &toks[i]
+    push r5
+    push r0
+    push r1
+    set r2, TOK_SIZE
+    call mem_copy                           ; default: o[i] = toks[i]
+    pop r1                                  ; &toks[i]
+    pop r0                                  ; &o[i]
+    pop r5
+
+    ld r2, [r0 + TOK_K]
+    jeq r2, TOK_ID_K, .chk_id
+    jeq r2, TOK_OP_K, .chk_dollar
+    jmp .next_i
+
+.chk_dollar:
+    ld r2, [r0 + TOK_V]
+    ld r3, [ctx + CTX_OP_DOLLAR]
+    jne r2, r3, .next_i
+    ; Peek hasd (top of stack) and d (second from top)
+    pop r3                                  ; hasd
+    pop r4                                  ; d
+    push r4
+    push r3
+    jeq r3, 0, .next_i
+    set r2, TOK_POS_K
+    st [r0 + TOK_K], r2
+    st [r0 + TOK_V], r4
+    set r2, 0
+    st [r0 + TOK_N], r2
+    jmp .next_i
+
+.chk_id:
+    ; Check if ID is a non-many capture in caps (and not an item run)
+    push r5
+    push r0                                 ; &o[i]
+    ld r0, [r0 + TOK_V]                     ; Sym*
+    call sym_is_many
+    jne r0, 0, .id_chk_local
+    pop r3                                  ; &o[i]
+    push r3
+    mov r0, s2                              ; caps
+    ld r1, [r3 + TOK_V]
+    call cap_lookup
+    jeq r0, 0, .id_chk_local
+    ld r1, [r0 + CAP_ITEMS]
+    jne r1, 0, .id_chk_local
+    ; Substitute capture c (in r0) into &o[i]
+    pop r3                                  ; &o[i]
+    pop r5
+    ld r1, [r0 + CAP_NT]
+    jne r1, 1, .sub_grp
+    ; Single token capture: copy directly
+    push r5
+    mov r1, r0
+    ld r1, [r1 + CAP_TOKS]
+    mov r0, r3
+    set r2, TOK_SIZE
+    call mem_copy
+    pop r5
+    jmp .next_i
+.sub_grp:
+    ; Multi-token capture: wrap in TOK_GRP_K
+    set r2, TOK_GRP_K
+    st [r3 + TOK_K], r2
+    ld r2, [r0 + CAP_TOKS]
+    st [r3 + TOK_V], r2
+    st [r3 + TOK_N], r1
+    add s4, r1                              ; extra += c->nt
+    jmp .next_i
+
+.id_chk_local:
+    pop r3                                  ; &o[i]
+    pop r5
+    ld r0, [r3 + TOK_V]                     ; Sym*
+    ld r1, [r0 + SYM_NAME]
+    ld1 r2, [r1 + 0]
+    jne r2, '.', .next_i
+
+    ; Rewrite local name: if *path != 0 -> "~<cell><path><name>", else "<scope><name>"
+    ; Pop [hasd, d, path] to inspect path
+    pop r4                                  ; hasd
+    pop r6                                  ; d
+    pop r2                                  ; path
+    push r2
+    push r6
+    push r4
+    push r5
+    push r3                                 ; save &o[i]
+    push r0                                 ; save local Sym*
+
+    ld1 r4, [r2 + 0]
+    jeq r4, 0, .loc_scope
+
+    ; Private rule local: "~<cell><path><name>"
+    push r2                                 ; save path
+    mov r0, r2
+    call cstr_len
+    mov r6, r0                              ; path_len
+    pop r2                                  ; path
+    pop r0                                  ; local Sym*
+    push r0
+    push r2
+    push r6
+    ld r1, [r0 + SYM_LEN]
+    add r1, r6
+    add r1, 32                              ; room for "~" + cell digits + path + name + NUL
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    call arena_alloc
+    mov r5, r0                              ; dst buf
+    set r1, '~'
+    st1 [r5 + 0], r1
+    mov r0, r5
+    add r0, 1
+    ld r1, [ctx + CTX_CELL]
+    call fmt_u64_buf
+    add r0, 1                               ; cur offset = 1 + digits
+    pop r6                                  ; path_len
+    pop r2                                  ; path
+    push r5
+    push r0
+    push r6
+    add r0, r5
+    mov r1, r2
+    mov r2, r6
+    call mem_copy                           ; copy path
+    pop r6
+    pop r4                                  ; offset before path
+    pop r5                                  ; dst buf
+    add r4, r6                              ; offset after path
+    pop r0                                  ; local Sym*
+    push r5
+    push r4
+    ld r1, [r0 + SYM_NAME]
+    ld r2, [r0 + SYM_LEN]
+    push r2
+    mov r0, r5
+    add r0, r4
+    call mem_copy                           ; copy local name
+    pop r2                                  ; local len
+    pop r4                                  ; offset before local
+    pop r5                                  ; dst buf
+    add r4, r2                              ; total len
+    mov r0, r5
+    mov r1, r4
+    call sym_intern
+    pop r3                                  ; &o[i]
+    pop r5
+    st [r3 + TOK_V], r0
+    jmp .next_i
+
+.loc_scope:
+    ; Top-level local: "<scope><name>"
+    pop r0                                  ; local Sym*
+    push r0
+    ld r4, [ctx + CTX_SCOPE]                ; scope Sym*
+    ld r1, [r4 + SYM_LEN]
+    ld r2, [r0 + SYM_LEN]
+    add r1, r2
+    add r1, 1
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    call arena_alloc
+    mov r5, r0                              ; dst
+    ld r4, [ctx + CTX_SCOPE]
+    ld r1, [r4 + SYM_NAME]
+    ld r2, [r4 + SYM_LEN]
+    push r5
+    push r2
+    call mem_copy
+    pop r2                                  ; scope len
+    pop r5                                  ; dst
+    pop r0                                  ; local Sym*
+    ld r1, [r0 + SYM_NAME]
+    ld r6, [r0 + SYM_LEN]
+    push r5
+    push r2
+    push r6
+    mov r0, r5
+    add r0, r2
+    mov r2, r6
+    call mem_copy
+    pop r6
+    pop r2
+    pop r5
+    add r2, r6
+    mov r0, r5
+    mov r1, r2
+    call sym_intern
+    pop r3                                  ; &o[i]
+    pop r5
+    st [r3 + TOK_V], r0
+
+.next_i:
+    add r5, 1
+    jmp .loop
+
+.pass2:
+    pop r3                                  ; discard hasd
+    pop r4                                  ; discard d
+    pop r5                                  ; discard path
+    pop r6                                  ; out_nt_ptr
+
+    jne s4, 0, .dissolve
+    st [r6 + 0], s1
+    mov r0, s3
+    jmp .ret
+
+.dissolve:
+    ; Dissolve GRP tokens that stand alone as an operand (SPEC §5)
+    push r6
+    mov r1, s1
+    add r1, s4
+    mul r1, TOK_SIZE
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    call arena_alloc
+    mov s0, r0                              ; r = new Tok*
+    set s2, 0                               ; n = 0 (output count)
+    set r5, 0                               ; i = 0
+.dis_loop:
+    jae r5, s1, .dis_done
+    mov r6, r5
+    mul r6, TOK_SIZE
+    add r6, s3                              ; &o[i]
+    ld r0, [r6 + TOK_K]
+    jne r0, TOK_GRP_K, .dis_one
+    ; Check left edge: i < 2 || edge(o[i-1])
+    jlt r5, 2, .dis_chk_r
+    mov r0, r6
+    sub r0, TOK_SIZE
+    call tok_is_edge
+    jeq r0, 0, .dis_one
+.dis_chk_r:
+    ; Check right edge: i + 1 == nt || edge(o[i+1])
+    mov r0, r5
+    add r0, 1
+    jeq r0, s1, .dis_flat
+    mov r0, r6
+    add r0, TOK_SIZE
+    call tok_is_edge
+    jeq r0, 0, .dis_one
+.dis_flat:
+    ; Flatten GRP: copy o[i].n tokens from o[i].v
+    push r5
+    ld r1, [r6 + TOK_V]
+    ld r2, [r6 + TOK_N]
+    push r2
+    mul r2, TOK_SIZE
+    mov r0, s2
+    mul r0, TOK_SIZE
+    add r0, s0
+    call mem_copy
+    pop r2
+    pop r5
+    add s2, r2
+    add r5, 1
+    jmp .dis_loop
+.dis_one:
+    push r5
+    mov r0, s2
+    mul r0, TOK_SIZE
+    add r0, s0
+    mov r1, r6
+    set r2, TOK_SIZE
+    call mem_copy
+    pop r5
+    add s2, 1
+    add r5, 1
+    jmp .dis_loop
+.dis_done:
+    pop r6
+    st [r6 + 0], s2
+    mov r0, s0
+.ret:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- Shape matching (SPEC §5.1) ----
+
+; item_line(item=r0, out_nt_ptr=r1) -> r0 (Tok*, or *out_nt_ptr = -1 if not STMT). Preserves s0..s4.
+item_line:
+    begin
+    ld r2, [r0 + ITEM_NODE]
+    ld r3, [r2 + NODE_K]
+    jeq r3, NODE_STMT, .is_stmt
+    set r3, -1
+    st [r1 + 0], r3
+    set r0, 0
+    return
+.is_stmt:
+    mov r6, r1                              ; out_nt_ptr
+    ld r5, [r0 + ITEM_PATH]
+    ld r4, [r0 + ITEM_D]
+    ld r3, [r0 + ITEM_HASD]
+    ld r1, [r2 + NODE_NT]
+    ld r2, [r0 + ITEM_CAPS]
+    ld r0, [r0 + ITEM_NODE]
+    ld r0, [r0 + NODE_TOKS]
+    call inst_toks
+    return
+
+; cap_agree(caps=r0, m=r1) -> r0 (1 if repeated capture names agree, else 0). Preserves s0..s4.
+cap_agree:
+    begin
+    push s0
+    push s1
+    mov s0, r0                              ; caps
+    mov s1, r1                              ; m
+.loop:
+    jeq s1, 0, .yes
+    mov r0, s0
+    ld r1, [s1 + CAP_NAME]
+    call cap_lookup
+    jeq r0, 0, .next
+    ld r1, [r0 + CAP_ITEMS]
+    jne r1, 0, .no
+    ld r1, [r0 + CAP_NT]
+    ld r0, [r0 + CAP_TOKS]
+    ld r2, [s1 + CAP_TOKS]
+    ld r3, [s1 + CAP_NT]
+    call tok_same
+    jeq r0, 0, .no
+.next:
+    ld s1, [s1 + CAP_NEXT]
+    jmp .loop
+.yes:
+    set r0, 1
+    pop s1
+    pop s0
+    return
+.no:
+    set r0, 0
+    pop s1
+    pop s0
+    return
+
+; span_mentions(t=r0, nt=r1, w=r2, nw=r3) -> r0 (1 if t mentions w or same-class register alias). Preserves s0..s4.
+span_mentions:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; t
+    mov s1, r1                              ; nt
+    mov s2, r2                              ; w
+    mov s3, r3                              ; nw
+    set s4, 0                               ; i = 0
+.loop:
+    jae s4, s1, .no
+    mov r5, s4
+    mul r5, TOK_SIZE
+    add r5, s0                              ; &t[i]
+    ; Recurse into GRP
+    ld r0, [r5 + TOK_K]
+    jne r0, TOK_GRP_K, .chk_slice
+    ld r0, [r5 + TOK_V]
+    ld r1, [r5 + TOK_N]
+    mov r2, s2
+    mov r3, s3
+    call span_mentions
+    jne r0, 0, .yes
+.chk_slice:
+    ; Exact token subsequence match
+    mov r0, s4
+    add r0, s3
+    jgt r0, s1, .chk_alias
+    mov r0, r5
+    mov r1, s3
+    mov r2, s2
+    mov r3, s3
+    call tok_same
+    jne r0, 0, .yes
+.chk_alias:
+    ; Two spellings of one register (same class & value)
+    jne s3, 1, .next
+    ld r0, [r5 + TOK_K]
+    jne r0, TOK_ID_K, .next
+    ld r0, [s2 + TOK_K]
+    jne r0, TOK_ID_K, .next
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, 80                              ; Val a + Val b
+    call arena_alloc
+    mov r6, r0
+    push r6
+    ld r0, [r5 + TOK_V]
+    mov r1, r6
+    call name_read
+    pop r6
+    push r6
+    ld r0, [s2 + TOK_V]
+    mov r1, r6
+    add r1, VAL_SIZE
+    call name_read
+    pop r6
+    ld r0, [r6 + VAL_ST]
+    jne r0, VAL_INT, .next
+    ld r0, [r6 + VAL_SIZE + VAL_ST]
+    jne r0, VAL_INT, .next
+    ld r0, [r6 + VAL_CLS]
+    jeq r0, 0, .next
+    ld r1, [r6 + VAL_SIZE + VAL_CLS]
+    jne r0, r1, .next
+    ld r0, [r6 + VAL_V]
+    ld r1, [r6 + VAL_SIZE + VAL_V]
+    jeq r0, r1, .yes
+.next:
+    add s4, 1
+    jmp .loop
+.yes:
+    set r0, 1
+    jmp .exit
+.no:
+    set r0, 0
+.exit:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; shape_allowed(sh=r0, caps=r1) -> r0 (1 if all `!` forbids and `=> if E` guard hold). Preserves s0..s4.
+shape_allowed:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; Shape*
+    mov s1, r1                              ; Cap* caps
+
+    ; Check `!` constraints on every gap SLine
+    set s2, 0                               ; k = 0
+.k_loop:
+    ld r0, [s0 + SH_NL]
+    jae s2, r0, .chk_guard
+    mov r1, s2
+    mul r1, SL_SIZE
+    ld r2, [s0 + SH_LINES]
+    add r1, r2                              ; SLine* sl
+    ld s3, [r1 + SL_NOTS]                   ; Not* list
+    jeq s3, 0, .k_next
+    mov r0, s1
+    ld r1, [r1 + SL_MANY]
+    call cap_lookup
+    jeq r0, 0, .k_next
+    mov s4, r0                              ; Cap* r (holds captured items)
+
+    ; For each captured item e in [0..r->ni)
+    set r5, 0                               ; e = 0
+.e_loop:
+    ld r0, [s4 + CAP_NI]
+    jae r5, r0, .k_next
+    push r5
+    mov r0, r5
+    mul r0, ITEM_SIZE
+    ld r1, [s4 + CAP_ITEMS]
+    add r0, r1                              ; &r->items[e]
+    mov r1, ctx
+    add r1, 200                             ; temp nt
+    call item_line
+    mov r6, r0                              ; Tok* t
+    ld r4, [ctx + 200]                      ; nt
+    ; Walk Not* q = s3
+    mov r3, s3
+.q_loop:
+    jeq r3, 0, .e_next
+    push r3
+    push r4
+    push r6
+    ld r1, [r3 + NOT_HAS]
+    jeq r1, 0, .q_pat
+    ; `! has x`
+    mov r0, s1
+    call cap_lookup
+    jeq r0, 0, .q_ok
+    ld r1, [r0 + CAP_ITEMS]
+    jne r1, 0, .q_ok
+    ld r2, [r0 + CAP_TOKS]
+    ld r3, [r0 + CAP_NT]
+    pop r6
+    pop r4
+    push r4
+    push r6
+    mov r0, r6
+    mov r1, r4
+    jle r1, 0, .q_ok
+    call span_mentions
+    jne r0, 0, .q_forbid
+    jmp .q_ok
+.q_pat:
+    ; `! PATTERN`
+    pop r6
+    pop r4
+    pop r3
+    push r3
+    push r4
+    push r6
+    jle r4, 0, .q_ok
+    ; Allocate Cap* m slot (8 bytes) on arena S
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, 8
+    call arena_alloc
+    mov r5, r0                              ; &m
+    push r5
+    pop r5
+    pop r6
+    pop r4
+    pop r3
+    push r3
+    push r4
+    push r6
+    push r5
+    ld r0, [r3 + NOT_PAT]
+    ld r1, [r3 + NOT_NP]
+    mov r2, r6
+    mov r3, r4
+    mov r4, r5
+    call pat_match
+    pop r5
+    jeq r0, 0, .q_ok
+    mov r0, s1
+    ld r1, [r5 + 0]
+    call cap_agree
+    jne r0, 0, .q_forbid
+.q_ok:
+    pop r6
+    pop r4
+    pop r3
+    ld r3, [r3 + NOT_NEXT]
+    jmp .q_loop
+.q_forbid:
+    pop r6
+    pop r4
+    pop r3
+    pop r5
+    jmp .ret0
+.e_next:
+    pop r5
+    add r5, 1
+    jmp .e_loop
+.k_next:
+    add s2, 1
+    jmp .k_loop
+
+.chk_guard:
+    ; Optional `=> if E` guard (a fact: unknown counts as false)
+    ld r1, [s0 + SH_GN]
+    jeq r1, 0, .ret1
+    ld r0, [s0 + SH_GTOKS]
+    mov r2, s1                              ; caps
+    set r3, 1                               ; hasd = 1
+    ld r4, [ctx + CTX_POS]                  ; d = pos
+    lea r5, str_empty
+    mov r6, ctx
+    add r6, 200
+    call inst_toks
+    mov s2, r0                              ; guard toks
+    ld s3, [ctx + 200]                      ; guard nt
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, VAL_SIZE
+    call arena_alloc
+    mov s4, r0
+    mov r0, s2
+    mov r1, s3
+    mov r2, s4
+    call eval_span
+    ld r0, [s4 + VAL_ST]
+    jne r0, VAL_INT, .ret0
+    ld r0, [s4 + VAL_V]
+    jeq r0, 0, .ret0
+.ret1:
+    set r0, 1
+    jmp .exit
+.ret0:
+    set r0, 0
+.exit:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; shape_fit(sh=r0, k=r1, items=r2, n=r3, i=r4, caps=r5, win=r6) -> r0 (1 or 0). Preserves s0..s4.
+shape_fit:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    push r6                                 ; [win]
+    push r5                                 ; [win, caps]
+    mov s0, r0                              ; Shape*
+    mov s1, r1                              ; k
+    mov s2, r2                              ; Item* items
+    mov s3, r3                              ; n
+    mov s4, r4                              ; i
+
+    ld r0, [s0 + SH_NL]
+    jne s1, r0, .not_end
+    ; k == sh->nl: check allowed(sh, caps)
+    pop r1                                  ; caps
+    pop r6                                  ; win
+    push r6
+    push r1
+    mov r0, s0
+    call shape_allowed
+    jeq r0, 0, .fail
+    pop r1                                  ; caps
+    pop r6                                  ; win
+    st [r6 + WIN_SHAPE], s0
+    st [r6 + WIN_CAPS], r1
+    st [r6 + WIN_USED], s4
+    set r0, 1
+    jmp .exit_nopop
+
+.not_end:
+    ; r5 = SLine* l = &sh->lines[k]
+    mov r5, s1
+    mul r5, SL_SIZE
+    ld r0, [s0 + SH_LINES]
+    add r5, r0
+    ld r0, [r5 + SL_MANY]
+    jne r0, 0, .is_many
+
+    ; Single statement pattern line
+    jae s4, s3, .fail
+    push r5                                 ; [win, caps, l]
+    mov r0, s4
+    mul r0, ITEM_SIZE
+    add r0, s2
+    mov r1, ctx
+    add r1, 200
+    call item_line
+    mov r2, r0                              ; t
+    ld r3, [ctx + 200]                      ; nt
+    jle r3, 0, .fail_l
+    push r2
+    push r3
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, 8
+    call arena_alloc
+    mov r4, r0                              ; &m
+    pop r3
+    pop r2
+    pop r5                                  ; l
+    push r5
+    push r4                                 ; [win, caps, l, &m]
+    ld r0, [r5 + SL_PAT]
+    ld r1, [r5 + SL_NP]
+    call pat_match
+    pop r4                                  ; &m
+    pop r5                                  ; l
+    jeq r0, 0, .fail
+    ; Check agree(caps, m)
+    pop r0                                  ; caps
+    push r0
+    ld r1, [r4 + 0]                         ; m
+    push r1
+    call cap_agree
+    pop r1                                  ; m
+    jeq r0, 0, .fail
+    ; Merge new bindings from m into caps
+    pop r5                                  ; caps
+    push r5
+.merge_m:
+    jeq r1, 0, .merge_done
+    push r1
+    mov r0, r5
+    ld r1, [r1 + CAP_NAME]
+    call cap_lookup
+    pop r1
+    jne r0, 0, .merge_next
+    push r1
+    mov r0, r5
+    ld r2, [r1 + CAP_TOKS]
+    ld r3, [r1 + CAP_NT]
+    ld r1, [r1 + CAP_NAME]
+    call cap_bind
+    mov r5, r0
+    pop r1
+.merge_next:
+    ld r1, [r1 + CAP_NEXT]
+    jmp .merge_m
+.merge_done:
+    pop r0                                  ; old caps
+    pop r6                                  ; win
+    push r6
+    push r0
+    mov r0, s0
+    mov r1, s1
+    add r1, 1
+    mov r2, s2
+    mov r3, s3
+    mov r4, s4
+    add r4, 1
+    ; r5 = merged caps, r6 = win
+    call shape_fit
+    jmp .exit
+
+.fail_l:
+    pop r5
+    jmp .fail
+
+.is_many:
+    ld r0, [r5 + SL_HI]
+    jlt r0, 0, .is_block
+
+    ; Gap: MIN to MAX plain statements, shortest first
+    push r5                                 ; [win, caps, l]
+    mov r6, s4                              ; j = i
+.gap_loop:
+    jae r6, s3, .gap_fail
+    pop r5                                  ; l
+    push r5
+    ld r0, [r5 + SL_HI]
+    add r0, s4
+    jgt r6, r0, .gap_fail
+    jeq r6, s4, .gap_chk_lo
+    ; Check items[j-1].n->k == NODE_STMT
+    mov r0, r6
+    sub r0, 1
+    mul r0, ITEM_SIZE
+    add r0, s2
+    ld r0, [r0 + ITEM_NODE]
+    ld r0, [r0 + NODE_K]
+    jne r0, NODE_STMT, .gap_fail
+.gap_chk_lo:
+    mov r0, r6
+    sub r0, s4                              ; j - i
+    ld r1, [r5 + SL_LO]
+    jlt r0, r1, .gap_next
+    ; Try hold(caps, l->many, &items[i], j - i) and recurse
+    pop r5                                  ; l
+    pop r4                                  ; caps
+    pop r3                                  ; win
+    push r3
+    push r4
+    push r5
+    push r6                                 ; save j
+    mov r0, r4                              ; caps
+    ld r1, [r5 + SL_MANY]
+    mov r2, s4
+    mul r2, ITEM_SIZE
+    add r2, s2                              ; &items[i]
+    mov r3, r6
+    sub r3, s4                              ; j - i
+    call cap_hold
+    mov r5, r0                              ; new caps
+    pop r6                                  ; j
+    pop r1                                  ; l
+    pop r2                                  ; old caps
+    pop r3                                  ; win
+    push r3
+    push r2
+    push r1
+    push r6
+    mov r0, s0
+    mov r1, s1
+    add r1, 1
+    mov r2, s2
+    mov r4, r6                              ; i = j
+    mov r6, r3                              ; win
+    mov r3, s3                              ; n
+    call shape_fit
+    pop r6
+    jne r0, 0, .gap_ok
+.gap_next:
+    add r6, 1
+    jmp .gap_loop
+.gap_ok:
+    pop r5
+    set r0, 1
+    jmp .exit
+.gap_fail:
+    pop r5
+    jmp .fail
+
+.is_block:
+    ; Balanced block: scan j = i..n-1 with nesting depth d
+    push r5                                 ; [win, caps, l]
+    mov r6, s4                              ; j = i
+    set r4, 0                               ; d = 0
+.blk_loop:
+    jae r6, s3, .blk_fail
+    push r4                                 ; save d
+    push r6                                 ; save j
+    mov r0, r6
+    mul r0, ITEM_SIZE
+    add r0, s2
+    mov r1, ctx
+    add r1, 200
+    call item_line
+    mov r2, r0                              ; t
+    ld r3, [ctx + 200]                      ; nt
+    jle r3, 0, .blk_next
+    ; Test hit(&sh->lines[k+1], t)
+    push r2
+    push r3
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, 8
+    call arena_alloc
+    mov r4, r0                              ; &m
+    pop r3
+    pop r2
+    push r2
+    push r3
+    mov r0, s1
+    add r0, 1
+    mul r0, SL_SIZE
+    ld r1, [s0 + SH_LINES]
+    add r0, r1                              ; &sh->lines[k+1]
+    ld r1, [r0 + SL_NP]
+    ld r0, [r0 + SL_PAT]
+    call pat_match
+    pop r3
+    pop r2
+    jeq r0, 0, .blk_chk_open
+    ; Matched closer!
+    pop r6                                  ; j
+    pop r4                                  ; d
+    jeq r4, 0, .blk_try
+    sub r4, 1
+    add r6, 1
+    jmp .blk_loop
+.blk_try:
+    ; d == 0: try hold(caps, l->many, &items[i], j - i) and recurse
+    pop r5                                  ; l
+    pop r2                                  ; caps
+    pop r3                                  ; win
+    push r3
+    push r2
+    push r5
+    push r4                                 ; d (0)
+    push r6                                 ; j
+    mov r0, r2
+    ld r1, [r5 + SL_MANY]
+    mov r2, s4
+    mul r2, ITEM_SIZE
+    add r2, s2
+    mov r3, r6
+    sub r3, s4
+    call cap_hold
+    mov r5, r0
+    pop r6                                  ; j
+    pop r4                                  ; d
+    pop r1                                  ; l
+    pop r2                                  ; old caps
+    pop r3                                  ; win
+    push r3
+    push r2
+    push r1
+    push r4
+    push r6
+    mov r0, s0
+    mov r1, s1
+    add r1, 1
+    mov r2, s2
+    mov r4, r6
+    mov r6, r3
+    mov r3, s3
+    call shape_fit
+    pop r6
+    pop r4
+    jne r0, 0, .blk_ok
+    add r6, 1
+    jmp .blk_loop
+
+.blk_chk_open:
+    ; Test hit(&sh->lines[0], t)
+    push r2
+    push r3
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, 8
+    call arena_alloc
+    mov r4, r0
+    pop r3
+    pop r2
+    ld r0, [s0 + SH_LINES]
+    ld r1, [r0 + SL_NP]
+    ld r0, [r0 + SL_PAT]
+    call pat_match
+    pop r6                                  ; j
+    pop r4                                  ; d
+    jeq r0, 0, .blk_step
+    add r4, 1
+    jmp .blk_step
+.blk_next:
+    pop r6
+    pop r4
+.blk_step:
+    add r6, 1
+    jmp .blk_loop
+.blk_ok:
+    pop r5
+    set r0, 1
+    jmp .exit
+.blk_fail:
+    pop r5
+
+.fail:
+    set r0, 0
+.exit:
+    pop r5
+    pop r6
+.exit_nopop:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; shape_window(items=r0, n=r1, out_win=r2) -> r0 (1 if a shape matched, else 0). Preserves s0..s4.
+shape_window:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0                              ; items
+    mov s1, r1                              ; n
+    mov s2, r2                              ; Win*
+    ld s3, [ctx + CTX_OVERSHAPES]
+    jne s3, 0, .has_sh
+    ld s3, [ctx + CTX_SHAPES]
+    jeq s3, 0, .no
+.has_sh:
+    ; Quick check: items[0] must be a non-empty STMT
+    mov r0, s0
+    mov r1, ctx
+    add r1, 200
+    call item_line
+    ld r0, [ctx + 200]
+    jle r0, 0, .no
+.loop:
+    jeq s3, 0, .no
+    mov r0, s3
+    set r1, 0
+    mov r2, s0
+    mov r3, s1
+    set r4, 0
+    set r5, 0
+    mov r6, s2
+    call shape_fit
+    jne r0, 0, .yes
+    ld s3, [s3 + SH_OLDER]
+    jmp .loop
+.yes:
+    set r0, 1
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+.no:
+    set r0, 0
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return

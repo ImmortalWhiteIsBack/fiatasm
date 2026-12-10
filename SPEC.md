@@ -1,6 +1,6 @@
 # Fiat core specification, v0
 
-Sections 1–7 are implemented twice, by `seed/fiat0.c` (the bootstrap) and `seed/lab.py` (the lab), which agree on every test and on thousands of mutated programs. Section 8 is implemented for Linux. Sections 9–10 are **unvalidated** except where stated. Sections 11–14 are implemented in the lab and tested.
+Sections 1–7 are implemented by `src/fiat-*.fi` (self-hosted portable Lira) and `seed/fiat0.c` (C bootstrap), which self-host byte-identically on x86-64 and AArch64 and agree across all conformance tests and tens of thousands of fuzzed programs. Section 8 is implemented for Linux (slots 0–6). Sections 9–10 are **unvalidated** except where stated. Sections 11–14 are implemented and tested.
 
 ## 1. Model
 
@@ -250,7 +250,7 @@ Fiat never makes a system call except through the **device table** at `ctx`: an 
 | 3 | `close(h)` | |
 | 4 | `exit(code)` | |
 | 5 | `arg(i)` | NUL-terminated string or 0. 0 is the program |
-| 6 | `mem(bytes)` | zeroed, 4096-aligned, never freed. **To build** (M1) |
+| 6 | `mem(bytes)` | zeroed, 4096-aligned, never freed |
 | 7 | `dir(path, buf, n)` | sorted names, NUL-separated. **To build** (M6) |
 | 8 | `trace(record, n)` | one trace record (11). Null = off. **To build** (M1) |
 

@@ -1,0 +1,1334 @@
+; exec.fi – Statement execution, rule/shape application, ratchet floors, and ghosts (PLAN M1 step 5).
+;
+; Layer: portable Lira (names only r0..r6, s0..s4, ctx).
+; Depends on: `dev.fi`, `state.fi`, `mem.fi`, `lex.fi`, `block.fi`, `name.fi`, `expr.fi`, `match.fi`.
+;
+; Calling convention:
+;   All public functions preserve s0..s4 and clobber only r0..r6.
+;
+; Public functions:
+;   apply_shape(win=r0, depth=r1)
+;   run_items(items=r0, n=r1, depth=r2)
+;   exec_node(node=r0, caps=r1, d=r2, path=r3, depth=r4)
+
+; ---- Rule visibility helpers ----
+
+; rule_first(head=r0) -> r0 (Rule* or 0). Preserves s0..s4.
+rule_first:
+    begin
+    ld r1, [r0 + SYM_OVER]
+    jne r1, 0, .ret_r1
+    ld r1, [r0 + SYM_RROUND]
+    ld r2, [ctx + CTX_ROUND]
+    jne r1, r2, .ret0
+    ld r0, [r0 + SYM_RULES]
+    return
+.ret_r1:
+    mov r0, r1
+    return
+.ret0:
+    set r0, 0
+    return
+
+; rule_below(r=r0, head=r1) -> r0 (Rule* or 0). Preserves s0..s4.
+rule_below:
+    begin
+    ld r2, [r0 + RULE_OLDER]
+    jne r2, 0, .ret_r2
+    ld r2, [r0 + RULE_OVER]
+    jeq r2, 0, .ret0
+    ld r2, [r1 + SYM_RROUND]
+    ld r3, [ctx + CTX_ROUND]
+    jne r2, r3, .ret0
+    ld r0, [r1 + SYM_RULES]
+    return
+.ret_r2:
+    mov r0, r2
+    return
+.ret0:
+    set r0, 0
+    return
+
+; ---- Sequence & shape execution ----
+
+; exec_seq(nodes_buf=r0, caps=r1, d=r2, path=r3, depth=r4) – run a Buf of Nodes. Preserves s0..s4.
+exec_seq:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    push r4                                 ; [depth]
+    mov s0, r0                              ; nodes_buf
+    mov s1, r1                              ; caps
+    mov s2, r2                              ; d
+    mov s3, r3                              ; path
+
+    ld r0, [s0 + BUF_LEN]
+    set r1, NODE_SIZE
+    div r0, r1                              ; count = len / NODE_SIZE
+    mov s4, r0                              ; s4 = count
+    jeq s4, 0, .done
+
+    ; Allocate Item[count + 1] on arena S
+    mov r1, s4
+    add r1, 1
+    mul r1, ITEM_SIZE
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    call arena_alloc
+    mov r5, r0                              ; Item* base
+
+    ; Fill Item[0..count-1]
+    ld r1, [s0 + BUF_DATA]                  ; Node* cursor
+    mov r2, r5                              ; Item* cursor
+    set r3, 0                               ; i = 0
+    set r4, 1                               ; hasd = 1
+.fill:
+    jae r3, s4, .run
+    st [r2 + ITEM_NODE], r1
+    st [r2 + ITEM_CAPS], s1
+    st [r2 + ITEM_HASD], r4
+    st [r2 + ITEM_D], s2
+    st [r2 + ITEM_PATH], s3
+    add r1, NODE_SIZE
+    add r2, ITEM_SIZE
+    add r3, 1
+    jmp .fill
+
+.run:
+    pop r2                                  ; depth
+    mov r0, r5
+    mov r1, s4
+    call run_items
+    jmp .exit_nopop
+
+.done:
+    pop r4
+.exit_nopop:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; apply_shape(win=r0, depth=r1) – execute a matched shape body. Preserves s0..s4.
+apply_shape:
+    begin
+    jle r1, 256, .ok
+    ld r0, [ctx + CTX_AT_FILE]
+    ld r1, [ctx + CTX_AT_LINE]
+    lea r2, str_nest_deep
+    call die_msg
+.ok:
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0                              ; Win*
+    mov s1, r1                              ; depth
+    ld s2, [ctx + CTX_DYN]                  ; was dyn
+    ld s3, [ctx + CTX_COUNT]                ; save count_
+    mov r0, s2
+    mov r1, s3
+    call path_sub                           ; r0 = me
+    add s3, 1                               ; count_++ (saved as new value for restore)
+    set r1, 0
+    st [ctx + CTX_COUNT], r1
+    st [ctx + CTX_DYN], r0
+    mov r3, r0                              ; path = me
+    ld r0, [s0 + WIN_SHAPE]
+    add r0, SH_BODY                         ; nodes_buf = &sh->body
+    ld r1, [s0 + WIN_CAPS]                  ; caps
+    ld r2, [ctx + CTX_POS]                  ; d = pos
+    mov r4, s1
+    add r4, 1                               ; depth + 1
+    call exec_seq
+    st [ctx + CTX_COUNT], s3
+    st [ctx + CTX_DYN], s2
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; run_items(items=r0, n=r1, depth=r2) – run Item[0..n) with run-splicing and shapes. Preserves s0..s4.
+run_items:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; Item* it
+    mov s1, r1                              ; n
+    mov s2, r2                              ; depth
+    set s3, 0                               ; i = 0
+
+.loop:
+    jae s3, s1, .done
+    mov s4, s3
+    mul s4, ITEM_SIZE
+    add s4, s0                              ; s4 = &it[i]
+    ld r5, [s4 + ITEM_NODE]                 ; Node* x
+
+    ; Check splice: x is STMT of 1 ID token ending in `...` present in it[i].caps
+    ld r0, [r5 + NODE_K]
+    jne r0, NODE_STMT, .chk_win
+    ld r0, [r5 + NODE_NT]
+    jne r0, 1, .chk_win
+    ld r1, [r5 + NODE_TOKS]
+    ld r0, [r1 + TOK_K]
+    jne r0, TOK_ID_K, .chk_win
+    ld r6, [r1 + TOK_V]                     ; Sym*
+    mov r0, r6
+    call sym_is_many
+    jeq r0, 0, .chk_win
+    ld r0, [s4 + ITEM_CAPS]
+    mov r1, r6
+    call cap_lookup
+    jeq r0, 0, .chk_win
+    ; Splice c->items[0..c->ni) into it at index i
+    mov r6, r0                              ; Cap* c
+    ld r2, [r6 + CAP_NI]                    ; ni
+    mov r1, s1
+    add r1, r2
+    mul r1, ITEM_SIZE
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    push r6
+    call arena_alloc
+    pop r6
+    mov r5, r0                              ; Item* j (new array)
+    push r5
+    push r6
+    ; Copy it[0..i)
+    mov r0, r5
+    mov r1, s0
+    mov r2, s3
+    mul r2, ITEM_SIZE
+    call mem_copy
+    ; Copy c->items[0..ni)
+    pop r6
+    pop r5
+    push r5
+    push r6
+    mov r0, s3
+    mul r0, ITEM_SIZE
+    add r0, r5
+    ld r1, [r6 + CAP_ITEMS]
+    ld r2, [r6 + CAP_NI]
+    mul r2, ITEM_SIZE
+    call mem_copy
+    ; Copy it[i+1..n)
+    pop r6
+    pop r5
+    push r5
+    push r6
+    ld r3, [r6 + CAP_NI]
+    mov r0, s3
+    add r0, r3
+    mul r0, ITEM_SIZE
+    add r0, r5
+    mov r1, s3
+    add r1, 1
+    mul r1, ITEM_SIZE
+    add r1, s0
+    mov r2, s1
+    sub r2, s3
+    sub r2, 1
+    mul r2, ITEM_SIZE
+    call mem_copy
+    pop r6
+    pop r5
+    mov s0, r5                              ; it = j
+    ld r3, [r6 + CAP_NI]
+    add s1, r3
+    sub s1, 1                               ; n += ni - 1
+    jmp .loop
+
+.chk_win:
+    ; Allocate 24-byte Win on arena S
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, WIN_SIZE
+    call arena_alloc
+    mov r6, r0                              ; Win* w
+    mov r0, s4                              ; it + i
+    mov r1, s1
+    sub r1, s3                              ; n - i
+    mov r2, r6
+    call shape_window
+    jeq r0, 0, .do_exec
+    push r6
+    mov r0, r6
+    mov r1, s2
+    call apply_shape
+    pop r6
+    ld r0, [r6 + WIN_USED]
+    add s3, r0
+    jmp .loop
+
+.do_exec:
+    ld r0, [s4 + ITEM_NODE]
+    ld r1, [s4 + ITEM_CAPS]
+    ld r2, [s4 + ITEM_HASD]
+    jeq r2, 0, .use_pos
+    ld r2, [s4 + ITEM_D]
+    jmp .call_ex
+.use_pos:
+    ld r2, [ctx + CTX_POS]
+.call_ex:
+    ld r3, [s4 + ITEM_PATH]
+    mov r4, s2
+    call exec_node
+    add s3, 1
+    jmp .loop
+
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- Rule application with ratchet (SPEC §§5–6) ----
+
+; floor_sym(me_path=r0) -> r0 (Sym* for "^<cell><me_path>"). Preserves s0..s4.
+floor_sym:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r0
+    call cstr_len
+    mov s1, r0                              ; me_len
+    mov r1, s1
+    add r1, 32
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    call arena_alloc
+    mov s2, r0                              ; dst
+    set r1, '^'
+    st1 [s2 + 0], r1
+    mov r0, s2
+    add r0, 1
+    ld r1, [ctx + CTX_CELL]
+    call fmt_u64_buf
+    add r0, 1                               ; cur len = 1 + digits
+    push r0
+    add r0, s2
+    mov r1, s0
+    mov r2, s1
+    call mem_copy
+    pop r0
+    add r1, s1
+    mov r1, r0
+    add r1, s1
+    mov r0, s2
+    call sym_intern
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; apply_rule(toks=r0, nt=r1, depth=r2, skip=r3) – match and execute a rule. Preserves s0..s4.
+apply_rule:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    push r2                                 ; [depth]
+    mov s0, r0                              ; toks
+    mov s1, r1                              ; nt
+    ld s2, [s0 + TOK_V]                     ; s2 = head Sym*
+
+    ; Starting rule r = first(h); if skip != 0 advance past skip
+    mov r0, s2
+    call rule_first
+    mov s3, r0                              ; s3 = Rule* r
+    jeq r3, 0, .got_r
+.skip_loop:
+    jeq s3, 0, .skip_miss
+    jeq s3, r3, .skip_found
+    mov r0, s3
+    mov r1, s2
+    call rule_below
+    mov s3, r0
+    jmp .skip_loop
+.skip_found:
+    mov r0, s3
+    mov r1, s2
+    call rule_below
+    mov s3, r0
+    jmp .got_r
+.skip_miss:
+    mov r0, s2
+    call rule_first
+    mov s3, r0
+
+.got_r:
+    ; me = path_sub(dyn, count_), fl = floor_sym(me)
+    ld r0, [ctx + CTX_DYN]
+    ld r1, [ctx + CTX_COUNT]
+    call path_sub
+    mov s4, r0                              ; s4 = char* me
+    call floor_sym
+    push r0                                 ; [depth, fl Sym*]
+    ld r0, [ctx + CTX_POS]
+    push r0                                 ; [depth, fl, here]
+    set r0, -1
+    push r0                                 ; [depth, fl, here, idx=-1]
+    set r0, 0
+    push r0                                 ; [depth, fl, here, idx, hits=0]
+
+.r_loop:
+    jeq s3, 0, .no_rule
+    ; Try matching rule s3
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, 8
+    call arena_alloc
+    mov r4, r0                              ; &caps
+    push r4                                 ; [..., &caps]
+    ld r0, [s3 + RULE_PAT]
+    ld r1, [s3 + RULE_NP]
+    mov r2, s0
+    mov r3, s1
+    call pat_match
+    pop r4                                  ; &caps
+    jeq r0, 0, .r_next
+
+    ; Matched! If !hits++, increment CTX_COUNT
+    pop r5                                  ; hits
+    jne r5, 0, .hits_inc
+    ld r0, [ctx + CTX_COUNT]
+    add r0, 1
+    st [ctx + CTX_COUNT], r0
+.hits_inc:
+    add r5, 1
+    push r5                                 ; hits
+
+    ; Loop arms i = 0..r->na-1
+    ld r6, [r4 + 0]                         ; Cap* caps
+    push r6                                 ; [depth, fl, here, idx, hits, caps]
+    set r5, 0                               ; i = 0
+.arm_loop:
+    ld r0, [s3 + RULE_NA]
+    jae r5, r0, .arms_done
+    ; Increment idx on stack: [depth, fl, here, idx, hits, caps]
+    pop r6                                  ; caps
+    pop r4                                  ; hits
+    pop r3                                  ; idx
+    pop r2                                  ; here
+    pop r1                                  ; fl
+    add r3, 1                               ; ++idx
+    push r1
+    push r2
+    push r3
+    push r4
+    push r6
+    ; If idx < fl->floor: ratcheted past
+    ld r0, [r1 + SYM_FLOOR]
+    jlt r3, r0, .arm_next
+
+    ; Arm* m = &r->arms[i]
+    mov r0, r5
+    mul r0, ARM_SIZE
+    ld r4, [s3 + RULE_ARMS]
+    add r4, r0                              ; r4 = Arm* m
+    ld r0, [r4 + ARM_GN]
+    jeq r0, 0, .arm_take
+
+    ; Evaluate guard: inst(m->guard, caps, 1, here, me)
+    push r5                                 ; save i
+    push r4                                 ; save Arm* m
+    ld r0, [r4 + ARM_GTOKS]
+    ld r1, [r4 + ARM_GN]
+    mov r4, r2                              ; d = here
+    mov r2, r6                              ; caps
+    set r3, 1                               ; hasd = 1
+    mov r5, s4                              ; path = me
+    mov r6, ctx
+    add r6, 200                             ; &gnt
+    call inst_toks
+    mov r5, r0                              ; gtoks
+    ld r6, [ctx + 200]                      ; gnt
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, VAL_SIZE
+    call arena_alloc
+    push r0                                 ; &gval
+    mov r2, r0
+    mov r0, r5
+    mov r1, r6
+    call eval_span
+    pop r2                                  ; &gval
+    pop r4                                  ; Arm* m
+    pop r5                                  ; i
+    ld r0, [r2 + VAL_ST]
+    jne r0, VAL_INT, .guard_unk
+    ld r0, [r2 + VAL_V]
+    jeq r0, 0, .arm_next                    ; guard false -> next arm
+    jmp .arm_take
+.guard_unk:
+    ; Unknown guard: record error (fatal only if final round), take arm for now
+    push r4
+    push r5
+    lea r0, str_guard_unk
+    call err_msg
+    pop r5
+    pop r4
+
+.arm_take:
+    ; Pop [depth, fl, here, idx, hits, caps]
+    pop r6                                  ; caps
+    pop r0                                  ; discard hits
+    pop r3                                  ; idx
+    pop r2                                  ; here
+    pop r1                                  ; fl
+    pop r5                                  ; depth
+    ; Ratchet: if idx != fl->floor && idx != 0: fl->floor = idx; changed = moved = 1
+    jeq r3, 0, .no_ratchet
+    ld r0, [r1 + SYM_FLOOR]
+    jeq r3, r0, .no_ratchet
+    st [r1 + SYM_FLOOR], r3
+    set r0, 1
+    st [ctx + CTX_CHANGED], r0
+    st [ctx + CTX_MOVED], r0
+.no_ratchet:
+    ; Save dyn, count_, under; set dyn = path_sub(me, idx), count_ = 0, under = r
+    ld r0, [ctx + CTX_DYN]
+    push r0                                 ; [was_dyn]
+    ld r0, [ctx + CTX_COUNT]
+    push r0                                 ; [was_dyn, save_count]
+    ld r0, [ctx + CTX_UNDER]
+    push r0                                 ; [was_dyn, save_count, held_under]
+    push r2                                 ; [..., here]
+    push r4                                 ; [..., here, Arm* m]
+    push r5                                 ; [..., here, m, depth]
+    push r6                                 ; [..., here, m, depth, caps]
+    mov r0, s4                              ; me
+    mov r1, r3                              ; idx
+    call path_sub                           ; r0 = sub(me, idx)
+    st [ctx + CTX_DYN], r0
+    set r1, 0
+    st [ctx + CTX_COUNT], r1
+    st [ctx + CTX_UNDER], s3
+    mov r3, r0                              ; path = dyn
+    pop r1                                  ; caps
+    pop r4                                  ; depth
+    add r4, 1                               ; depth + 1
+    pop r0                                  ; Arm* m
+    add r0, ARM_BODY                        ; &m->body
+    pop r2                                  ; here
+    call exec_seq
+    pop r0
+    st [ctx + CTX_UNDER], r0
+    pop r0
+    st [ctx + CTX_COUNT], r0
+    pop r0
+    st [ctx + CTX_DYN], r0
+    jmp .exit
+
+.arm_next:
+    add r5, 1
+    jmp .arm_loop
+
+.arms_done:
+    pop r6                                  ; discard caps
+.r_next:
+    mov r0, s3
+    mov r1, s2
+    call rule_below
+    mov s3, r0
+    jmp .r_loop
+
+.no_rule:
+    pop r5                                  ; hits
+    pop r0                                  ; discard idx
+    pop r0                                  ; discard here
+    pop r0                                  ; discard fl
+    pop r0                                  ; discard depth
+    call err_begin
+    jne r5, 0, .no_arm_msg
+    lea r0, str_no_rule
+    jmp .emit_nr
+.no_arm_msg:
+    lea r0, str_no_arm
+.emit_nr:
+    call err_cstr
+    ld r0, [s2 + SYM_NAME]
+    call err_cstr
+    call err_nl
+
+.exit:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- Emit & Ghost statement helpers ----
+
+; emit_val(v=r0, w=r1) – emit w little-endian bytes of v to CTX_OUT and advance CTX_POS. Preserves s0..s4.
+emit_val:
+    begin
+    push s0
+    push s1
+    mov s0, r0                              ; v
+    mov s1, r1                              ; w
+    ld r2, [ctx + CTX_POS]
+    add r2, s1
+    st [ctx + CTX_POS], r2
+.loop:
+    jeq s1, 0, .done
+    mov r0, ctx
+    add r0, CTX_OUT
+    mov r1, s0
+    and r1, 255
+    call buf_put1
+    shr s0, 8
+    sub s1, 1
+    jmp .loop
+.done:
+    pop s1
+    pop s0
+    return
+
+; set_ghost(toks=r0, nt=r1) – execute `ghost NAME = E` or `ghost NAME[E] = E`. Preserves s0..s4.
+set_ghost:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; toks
+    mov s1, r1                              ; nt
+    set s2, 2                               ; i = 2
+    set s3, 0                               ; mem = 0
+    set s4, 0                               ; ix = 0
+
+    jle s1, 1, .bad_syntax
+    ld r0, [s0 + TOK_SIZE + TOK_K]
+    jne r0, TOK_ID_K, .bad_syntax
+    ; Check optional `[E]`
+    jle s1, 2, .chk_eq
+    ld r0, [s0 + 2*TOK_SIZE + TOK_K]
+    jne r0, TOK_OP_K, .chk_eq
+    ld r0, [s0 + 2*TOK_SIZE + TOK_V]
+    ld r1, [ctx + CTX_OP_LB]
+    jne r0, r1, .chk_eq
+    ; Find `=`
+    mov r0, s0
+    mov r1, s1
+    ld r2, [ctx + CTX_OP_EQ]
+    call find_op
+    jge r0, 0, .got_eq
+    mov r0, s1
+.got_eq:
+    mov s2, r0                              ; i = j
+    set s3, 1                               ; mem = 1
+    ; Evaluate index cut(t, 3, j - 1)
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, VAL_SIZE
+    call arena_alloc
+    mov r5, r0
+    push r5
+    mov r0, s0
+    add r0, 3*TOK_SIZE
+    mov r1, s2
+    sub r1, 4                               ; (j - 1) - 3
+    jge r1, 0, .ix_len_ok
+    set r1, 0
+.ix_len_ok:
+    mov r2, r5
+    call eval_span
+    pop r5
+    ld r0, [r5 + VAL_ST]
+    jeq r0, VAL_INT, .ix_ok
+    lea r0, str_ghost_idx
+    call err_msg
+    jmp .done
+.ix_ok:
+    ld s4, [r5 + VAL_V]                     ; ix
+
+.chk_eq:
+    jae s2, s1, .bad_syntax
+    mov r0, s2
+    mul r0, TOK_SIZE
+    add r0, s0
+    ld r1, [r0 + TOK_K]
+    jne r1, TOK_OP_K, .bad_syntax
+    ld r1, [r0 + TOK_V]
+    ld r2, [ctx + CTX_OP_EQ]
+    jne r1, r2, .bad_syntax
+
+    ; RHS e = cut(t, i+1, nt)
+    mov r5, s2
+    add r5, 1
+    mul r5, TOK_SIZE
+    add r5, s0                              ; e.t
+    mov r6, s1
+    sub r6, s2
+    sub r6, 1                               ; e.n
+
+    ; Allocate Val v on arena S (zeroed = UNK for `?`)
+    push r5
+    push r6
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, VAL_SIZE
+    call arena_alloc
+    pop r6
+    pop r5
+    push r0                                 ; [&v]
+
+    ; Check if RHS is `?`
+    jne r6, 1, .eval_rhs
+    ld r1, [r5 + TOK_K]
+    jne r1, TOK_OP_K, .eval_rhs
+    ld r1, [r5 + TOK_V]
+    ld r2, [ctx + CTX_OP_Q]
+    jeq r1, r2, .store_ghost
+
+.eval_rhs:
+    pop r2                                  ; &v
+    push r2
+    push r5
+    push r6
+    mov r0, r5
+    mov r1, r6
+    call eval_span
+    pop r6
+    pop r5
+    pop r2                                  ; &v
+    push r2
+    ld r0, [r2 + VAL_ST]
+    jne r0, VAL_UNK, .chk_cls
+    lea r0, str_ghost_unk
+    call err_msg
+    jmp .store_ghost
+.chk_cls:
+    ; If v is INT and e is a single ID token, preserve its class (SPEC §5.2)
+    jne r0, VAL_INT, .store_ghost
+    jne r6, 1, .store_ghost
+    ld r0, [r5 + TOK_K]
+    jne r0, TOK_ID_K, .store_ghost
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, VAL_SIZE
+    call arena_alloc
+    push r0
+    mov r1, r0
+    ld r0, [r5 + TOK_V]
+    call name_read
+    pop r0
+    ld r1, [r0 + VAL_CLS]
+    pop r2                                  ; &v
+    push r2
+    st [r2 + VAL_CLS], r1
+
+.store_ghost:
+    pop r2                                  ; &v
+    ld r0, [s0 + TOK_SIZE + TOK_V]          ; Sym* s
+    jeq s3, 0, .store_reg
+    ; Ghost memory cell
+    push r2
+    mov r1, s4
+    call gcell_of                           ; r0 = GCell*
+    pop r1                                  ; &v
+    push r0
+    add r0, GC_VAL
+    call val_copy
+    pop r0
+    ld r1, [ctx + CTX_ROUND]
+    st [r0 + GC_ROUND], r1
+    jmp .done
+.store_reg:
+    push r0
+    add r0, SYM_GVAL
+    mov r1, r2
+    call val_copy
+    pop r0
+    ld r1, [ctx + CTX_ROUND]
+    st [r0 + SYM_GROUND], r1
+    ld r1, [ctx + CTX_FLOW]
+    st [r0 + SYM_GFLOW], r1
+    jmp .done
+
+.bad_syntax:
+    lea r0, str_ghost_syn
+    call err_msg
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- Core statement executor (SPEC §3) ----
+
+; exec_node(node=r0, caps=r1, d=r2, path=r3, depth=r4) – execute one AST Node. Preserves s0..s4.
+exec_node:
+    begin
+    jle r4, 256, .depth_ok
+    ld r0, [ctx + CTX_AT_FILE]
+    ld r1, [ctx + CTX_AT_LINE]
+    lea r2, str_nest_deep
+    call die_msg
+.depth_ok:
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    push r4                                 ; [depth]
+    mov s0, r0                              ; Node* n
+    mov s1, r1                              ; Cap* caps
+    mov s2, r2                              ; d
+    mov s3, r3                              ; path
+
+    ld r0, [s0 + NODE_K]
+    jeq r0, NODE_IF, .do_if
+    jeq r0, NODE_STMT, .do_stmt
+    ; RULE or SHAPE inside a block is a fatal error
+    ld r0, [s0 + NODE_FILE]
+    ld r1, [s0 + NODE_LINE]
+    lea r2, str_rule_blk
+    call die_msg
+
+.do_if:
+    ld r0, [s0 + NODE_TOKS]
+    ld r1, [s0 + NODE_NT]
+    mov r2, s1
+    set r3, 1
+    mov r4, s2
+    mov r5, s3
+    mov r6, ctx
+    add r6, 200
+    call inst_toks
+    mov s4, r0                              ; cond toks
+    ld r5, [ctx + 200]                      ; cond nt
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, VAL_SIZE
+    call arena_alloc
+    mov r6, r0
+    push r6
+    mov r0, s4
+    mov r1, r5
+    mov r2, r6
+    call eval_span
+    pop r6
+    ld r0, [r6 + VAL_ST]
+    jeq r0, VAL_INT, .if_val_ok
+    lea r0, str_if_unk
+    call err_msg
+    set r0, 0
+    jmp .if_branch
+.if_val_ok:
+    ld r0, [r6 + VAL_V]
+.if_branch:
+    pop r4                                  ; depth
+    mov r1, s1                              ; caps
+    mov r2, s2                              ; d
+    mov r3, s3                              ; path
+    jne r0, 0, .if_then
+    mov r0, s0
+    add r0, NODE_B
+    call exec_seq
+    jmp .exit_nopop
+.if_then:
+    mov r0, s0
+    add r0, NODE_A
+    call exec_seq
+    jmp .exit_nopop
+
+.do_stmt:
+    ld r0, [s0 + NODE_TOKS]
+    ld r1, [s0 + NODE_NT]
+    mov r2, s1
+    set r3, 1
+    mov r4, s2
+    mov r5, s3
+    mov r6, ctx
+    add r6, 200
+    call inst_toks
+    mov s0, r0                              ; s0 = Tok* t
+    ld s1, [ctx + 200]                      ; s1 = nt
+
+    ; Must begin with an ID
+    jeq s1, 0, .bad_stmt
+    ld r0, [s0 + TOK_K]
+    jeq r0, TOK_ID_K, .stmt_ok
+.bad_stmt:
+    lea r0, str_stmt_word
+    call err_msg
+    jmp .exit
+
+.stmt_ok:
+    ld s2, [s0 + TOK_V]                     ; s2 = head Sym*
+
+    ; Label: `NAME:` (nt == 2 && t[1] == OP ':')
+    jne s1, 2, .not_label
+    ld r0, [s0 + TOK_SIZE + TOK_K]
+    jne r0, TOK_OP_K, .not_label
+    ld r0, [s0 + TOK_SIZE + TOK_V]
+    ld r1, [ctx + CTX_OP_COLON]
+    jne r0, r1, .not_label
+
+    ; decree(h, pos, 1, 0); flow++; if (!*path && !strchr(h->name, '.')) scope = h;
+    mov r0, s2
+    ld r1, [ctx + CTX_POS]
+    set r2, 1
+    set r3, 0
+    call decree
+    ld r0, [ctx + CTX_FLOW]
+    add r0, 1
+    st [ctx + CTX_FLOW], r0
+    ld1 r0, [s3 + 0]
+    jne r0, 0, .exit                        ; inside rule invocation
+    ; Check if s2->name contains '.'
+    ld r1, [s2 + SYM_NAME]
+.chk_dot:
+    ld1 r2, [r1 + 0]
+    jeq r2, 0, .set_scope
+    jeq r2, '.', .exit
+    add r1, 1
+    jmp .chk_dot
+.set_scope:
+    st [ctx + CTX_SCOPE], s2
+    jmp .exit
+
+.not_label:
+    ld r0, [ctx + CTX_KW_LET]
+    jeq s2, r0, .do_let
+    ld r0, [ctx + CTX_KW_EMIT]
+    jeq s2, r0, .do_emit
+    ld r0, [ctx + CTX_KW_FILL]
+    jeq s2, r0, .do_fill
+    ld r0, [ctx + CTX_KW_ORG]
+    jeq s2, r0, .do_org
+    ld r0, [ctx + CTX_KW_ASSERT]
+    jeq s2, r0, .do_assert
+    ld r0, [ctx + CTX_KW_GHOST]
+    jeq s2, r0, .do_ghost
+    ld r0, [ctx + CTX_KW_NEXT]
+    jeq s2, r0, .do_next
+
+    ; Regular rule invocation
+    pop r2                                  ; depth
+    mov r0, s0
+    mov r1, s1
+    set r3, 0
+    call apply_rule
+    jmp .exit_nopop
+
+; ---- `let NAME [: CLASS] = EXPR` ----
+.do_let:
+    set s4, 0                               ; cls = 0
+    set r5, 2                               ; i = 2
+    jle s1, 3, .let_chk
+    ld r0, [s0 + 2*TOK_SIZE + TOK_K]
+    jne r0, TOK_OP_K, .let_chk
+    ld r0, [s0 + 2*TOK_SIZE + TOK_V]
+    ld r1, [ctx + CTX_OP_COLON]
+    jne r0, r1, .let_chk
+    ld s4, [s0 + 3*TOK_SIZE + TOK_V]        ; cls
+    set r5, 4
+.let_chk:
+    jae r5, s1, .bad_let
+    ld r0, [s0 + TOK_SIZE + TOK_K]
+    jne r0, TOK_ID_K, .bad_let
+    mov r0, r5
+    mul r0, TOK_SIZE
+    add r0, s0
+    ld r1, [r0 + TOK_K]
+    jne r1, TOK_OP_K, .bad_let
+    ld r1, [r0 + TOK_V]
+    ld r2, [ctx + CTX_OP_EQ]
+    jne r1, r2, .bad_let
+
+    ; Evaluate cut(t, i+1, nt)
+    push r5
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, VAL_SIZE
+    call arena_alloc
+    pop r5
+    mov r6, r0
+    push r6
+    mov r0, r5
+    add r0, 1
+    mov r1, s1
+    sub r1, r0
+    mul r0, TOK_SIZE
+    add r0, s0
+    mov r2, r6
+    call eval_span
+    pop r6
+    ld r0, [r6 + VAL_ST]
+    jeq r0, VAL_BYTES, .let_bytes
+    jeq r0, VAL_UNK, .let_unk
+    ld r0, [s0 + TOK_SIZE + TOK_V]
+    ld r1, [r6 + VAL_V]
+    ld r2, [r6 + VAL_K]
+    mov r3, s4
+    call decree
+    jmp .exit
+.let_bytes:
+    lea r0, str_name_num
+    call err_msg
+    jmp .exit
+.let_unk:
+    lea r0, str_let_unk
+    call err_msg
+    jmp .exit
+.bad_let:
+    lea r0, str_let_syn
+    call err_msg
+    jmp .exit
+
+; ---- `emit W, E, ...` ----
+.do_emit:
+    ; r = cut(t, 1, nt)
+    add s0, TOK_SIZE
+    sub s1, 1
+    ; Allocate idx(8) + item_toks(8) + item_n(8) + Val(40) = 64 bytes on arena S
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, 64
+    call arena_alloc
+    mov s4, r0                              ; s4+0=idx, s4+8=itoks, s4+16=in, s4+24=Val
+
+    ; First item: width W
+    mov r0, s0
+    mov r1, s1
+    mov r2, s4
+    mov r3, s4
+    add r3, 8
+    mov r4, s4
+    add r4, 16
+    call span_item
+    ld r0, [s4 + 8]
+    ld r1, [s4 + 16]
+    mov r2, s4
+    add r2, 24
+    call eval_span
+    ld r0, [s4 + 24 + VAL_ST]
+    jne r0, VAL_INT, .bad_w
+    ld s3, [s4 + 24 + VAL_V]                ; s3 = width W
+    jeq s3, 1, .w_ok
+    jeq s3, 2, .w_ok
+    jeq s3, 4, .w_ok
+    jeq s3, 8, .w_ok
+.bad_w:
+    lea r0, str_emit_w
+    call err_msg
+    jmp .exit
+.w_ok:
+    ; Loop while idx <= r.n
+.emit_loop:
+    ld r0, [s4 + 0]
+    jgt r0, s1, .exit
+    mov r0, s0
+    mov r1, s1
+    mov r2, s4
+    mov r3, s4
+    add r3, 8
+    mov r4, s4
+    add r4, 16
+    call span_item
+    ld r0, [s4 + 8]
+    ld r1, [s4 + 16]
+    mov r2, s4
+    add r2, 24
+    call eval_span
+    ld r0, [s4 + 24 + VAL_ST]
+    jeq r0, VAL_BYTES, .emit_str
+    jeq r0, VAL_UNK, .emit_unk
+    ; Check range for W < 8: -(1 << (8*W-1)) <= v < (1 << (8*W))
+    ld r5, [s4 + 24 + VAL_V]
+    jeq s3, 8, .emit_num
+    set r2, 1
+    mov r3, s3
+    shl r3, 3                               ; 8*W
+    sub r3, 1                               ; 8*W - 1
+.em_shl:
+    jeq r3, 0, .em_chk
+    shl r2, 1
+    sub r3, 1
+    jmp .em_shl
+.em_chk:
+    ; r2 = 1 << (8*W - 1); lo = -r2, hi = 2*r2
+    set r3, 0
+    sub r3, r2                              ; lo
+    jlt r5, r3, .emit_range
+    shl r2, 1                               ; hi = 1 << (8*W)
+    jge r5, r2, .emit_range
+    jmp .emit_num
+.emit_range:
+    push r5
+    call err_begin
+    lea r0, str_emit_pfx
+    call err_cstr
+    pop r0
+    push r0
+    call err_i64
+    lea r0, str_emit_fit
+    call err_cstr
+    mov r0, s3
+    call err_i64
+    lea r0, str_emit_bytes
+    call err_cstr
+    call err_nl
+    pop r5
+    jmp .emit_num
+.emit_unk:
+    lea r0, str_emit_unk
+    call err_msg
+    set r5, 0
+.emit_num:
+    mov r0, r5
+    mov r1, s3
+    call emit_val
+    jmp .emit_loop
+
+.emit_str:
+    ld r5, [s4 + 24 + VAL_B]                ; byte ptr
+    ld r6, [s4 + 24 + VAL_V]                ; byte len
+.emit_str_loop:
+    jeq r6, 0, .emit_loop
+    push r5
+    push r6
+    ld1 r0, [r5 + 0]
+    mov r1, s3
+    call emit_val
+    pop r6
+    pop r5
+    add r5, 1
+    sub r6, 1
+    jmp .emit_str_loop
+
+; ---- `fill N [, B]` ----
+.do_fill:
+    add s0, TOK_SIZE
+    sub s1, 1
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, 64
+    call arena_alloc
+    mov s4, r0
+    ; Item 1: count N
+    mov r0, s0
+    mov r1, s1
+    mov r2, s4
+    mov r3, s4
+    add r3, 8
+    mov r4, s4
+    add r4, 16
+    call span_item
+    ld r0, [s4 + 8]
+    ld r1, [s4 + 16]
+    mov r2, s4
+    add r2, 24
+    call eval_span
+    ld r0, [s4 + 24 + VAL_ST]
+    jne r0, VAL_INT, .bad_fill
+    ld s2, [s4 + 24 + VAL_V]                ; count v
+    jlt s2, 0, .bad_fill
+    set r0, 67108864                        ; 1 << 26
+    jle s2, r0, .fill_cnt_ok
+.bad_fill:
+    lea r0, str_fill_bad
+    call err_msg
+    set s2, 0
+.fill_cnt_ok:
+    set s3, 0                               ; default fill byte 0
+    ld r0, [s4 + 0]
+    jgt r0, s1, .fill_emit
+    mov r0, s0
+    mov r1, s1
+    mov r2, s4
+    mov r3, s4
+    add r3, 8
+    mov r4, s4
+    add r4, 16
+    call span_item
+    ld r0, [s4 + 8]
+    ld r1, [s4 + 16]
+    mov r2, s4
+    add r2, 24
+    call eval_span
+    ld r0, [s4 + 24 + VAL_ST]
+    jne r0, VAL_INT, .fill_emit
+    ld s3, [s4 + 24 + VAL_V]
+    and s3, 255
+.fill_emit:
+    ld r0, [ctx + CTX_POS]
+    add r0, s2
+    st [ctx + CTX_POS], r0
+.fill_loop:
+    jeq s2, 0, .exit
+    mov r0, ctx
+    add r0, CTX_OUT
+    mov r1, s3
+    call buf_put1
+    sub s2, 1
+    jmp .fill_loop
+
+; ---- `org E` ----
+.do_org:
+    add s0, TOK_SIZE
+    sub s1, 1
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, VAL_SIZE
+    call arena_alloc
+    mov s4, r0
+    mov r0, s0
+    mov r1, s1
+    mov r2, s4
+    call eval_span
+    ld r0, [s4 + VAL_ST]
+    jne r0, VAL_INT, .org_unk
+    ld r0, [s4 + VAL_V]
+    st [ctx + CTX_ORG], r0
+    set r0, 1
+    st [ctx + CTX_HAS_ORG], r0
+    jmp .exit
+.org_unk:
+    lea r0, str_org_unk
+    call err_msg
+    jmp .exit
+
+; ---- `assert E [, "why"]` ----
+.do_assert:
+    add s0, TOK_SIZE
+    sub s1, 1
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, 64
+    call arena_alloc
+    mov s4, r0
+    mov r0, s0
+    mov r1, s1
+    mov r2, s4
+    mov r3, s4
+    add r3, 8
+    mov r4, s4
+    add r4, 16
+    call span_item
+    ld r0, [s4 + 8]
+    ld r1, [s4 + 16]
+    mov r2, s4
+    add r2, 24
+    call eval_span
+    ld r0, [s4 + 24 + VAL_ST]
+    jne r0, VAL_INT, .as_unk
+    ld r0, [s4 + 24 + VAL_V]
+    jne r0, 0, .exit
+    lea r0, str_as_fail
+    call err_msg
+    jmp .exit
+.as_unk:
+    lea r0, str_as_unk
+    call err_msg
+    jmp .exit
+
+; ---- `ghost ...` ----
+.do_ghost:
+    mov r0, s0
+    mov r1, s1
+    call set_ghost
+    jmp .exit
+
+; ---- `next STATEMENT` ----
+.do_next:
+    jle s1, 1, .next_fallback
+    ld r3, [ctx + CTX_UNDER]
+    jeq r3, 0, .next_fallback
+    ld r0, [s0 + TOK_SIZE + TOK_K]
+    jne r0, TOK_ID_K, .next_fallback
+    pop r2                                  ; depth
+    mov r0, s0
+    add r0, TOK_SIZE
+    mov r1, s1
+    sub r1, 1
+    call apply_rule
+    jmp .exit_nopop
+.next_fallback:
+    pop r2                                  ; depth
+    mov r0, s0
+    mov r1, s1
+    set r3, 0
+    call apply_rule
+    jmp .exit_nopop
+
+.exit:
+    pop r4                                  ; discard depth
+.exit_nopop:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- String constants ----
+
+str_nest_deep:
+    emit 1, "rules nest too deep", 0
+str_rule_blk:
+    emit 1, "rule inside a block", 0
+str_if_unk:
+    emit 1, "if: condition is unknown", 0
+str_stmt_word:
+    emit 1, "statement begins with a word", 0
+str_let_syn:
+    emit 1, "let NAME [: CLASS] = EXPR", 0
+str_name_num:
+    emit 1, "a name holds a number", 0
+str_let_unk:
+    emit 1, "let: unknown value", 0
+str_emit_w:
+    emit 1, "emit: width is 1, 2, 4 or 8", 0
+str_emit_pfx:
+    emit 1, "emit: ", 0
+str_emit_fit:
+    emit 1, " does not fit ", 0
+str_emit_bytes:
+    emit 1, " bytes", 0
+str_emit_unk:
+    emit 1, "emit: unknown value", 0
+str_fill_bad:
+    emit 1, "fill: bad count", 0
+str_org_unk:
+    emit 1, "org: unknown", 0
+str_as_unk:
+    emit 1, "assert: unknown", 0
+str_as_fail:
+    emit 1, "assert failed", 0
+str_ghost_idx:
+    emit 1, "ghost: unknown index", 0
+str_ghost_unk:
+    emit 1, "ghost: unknown value", 0
+str_ghost_syn:
+    emit 1, "ghost NAME = E, or ghost NAME[E] = E", 0
+str_guard_unk:
+    emit 1, "guard: unknown value", 0
+str_no_rule:
+    emit 1, "no rule: ", 0
+str_no_arm:
+    emit 1, "no arm applies: ", 0
+align 4

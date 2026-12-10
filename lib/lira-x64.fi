@@ -174,12 +174,12 @@ rule sys.write => l.sys 1                   ; write(fd, buf, n)
 rule sys.close => l.sys 3                   ; close(fd)
 rule sys.exit  => l.sys 60                  ; exit(code)
 
-@says "open(path, flags) -> openat(AT_FDCWD=-100, path, flags, mode=0644)"
+@says "open(path, flags) -> openat(AT_FDCWD=-100, path, flags, mode=0755)"
 rule sys.open
     mov r2, r1
     mov r1, r0
     mov r0, -100
-    mov r10, 420                            ; 0644 (rw-r--r--); 4th syscall arg is r10
+    mov r10, 493                            ; 0755 (rwxr-xr-x); 4th syscall arg is r10
     l.sys 257                               ; __NR_openat
 end
 

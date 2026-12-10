@@ -1,0 +1,228 @@
+; main.fi – CLI entry point for self-hosted Fiat assembler (PLAN M1 step 6).
+;
+; Layer: portable Lira (names only r0..r6, s0..s4, ctx).
+; Usage: fiat [--with RULES.fi]... IN.fi OUT [ARG...]
+;
+; Includes all core modules (`state`, `mem`, `lex`, `block`, `name`, `expr`,
+; `match`, `exec`, `settle`), parses `--with` overlays, loads and settles `IN.fi`,
+; reports diagnostics on stderr (exit 1) or writes the assembled image to `OUT`.
+
+include "state.fi"
+include "mem.fi"
+include "lex.fi"
+include "block.fi"
+include "name.fi"
+include "expr.fi"
+include "match.fi"
+include "exec.fi"
+include "settle.fi"
+
+; cstr_eq(a=r0, b=r1) -> r0 (1 if equal NUL-terminated strings, else 0). Preserves s0..s4.
+cstr_eq:
+    begin
+.loop:
+    ld1 r2, [r0 + 0]
+    ld1 r3, [r1 + 0]
+    jne r2, r3, .no
+    jeq r2, 0, .yes
+    add r0, 1
+    add r1, 1
+    jmp .loop
+.yes:
+    set r0, 1
+    return
+.no:
+    set r0, 0
+    return
+
+main:
+    begin
+    call lex_init
+    call name_init
+
+    ; Count total CLI arguments (argc) via DEV_ARG
+    set s0, 0                               ; s0 = argc
+.cnt_args:
+    mov r0, s0
+    dev DEV_ARG
+    jeq r0, 0, .got_argc
+    add s0, 1
+    jmp .cnt_args
+
+.got_argc:
+    ; Allocate overlay and top-level Nodes Bufs on permanent arena
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, BUF_SIZE
+    call arena_alloc
+    mov s2, r0                              ; s2 = Buf* over
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, BUF_SIZE
+    call arena_alloc
+    mov s3, r0                              ; s3 = Buf* top
+
+    ; Parse leading `--with FILE` options starting at arg index 1
+    set s1, 1                               ; s1 = current arg index `a`
+.opt_loop:
+    mov r0, s1
+    add r0, 1
+    jae r0, s0, .opts_done
+    mov r0, s1
+    dev DEV_ARG
+    lea r1, str_opt_with
+    call cstr_eq
+    jeq r0, 0, .opts_done
+    ; Reset CTX_LINES, load overlay file, parse into `over`
+    set r0, 0
+    st [ctx + CTX_LINES + BUF_LEN], r0
+    mov r0, s1
+    add r0, 1
+    dev DEV_ARG
+    set r1, 0
+    call load_file
+    mov r0, s2                              ; over
+    set r1, 0
+    set r2, 0
+    call parse_blocks
+    add s1, 2
+    jmp .opt_loop
+
+.opts_done:
+    ; Need at least IN.fi and OUT (argc - a >= 2)
+    mov r0, s0
+    sub r0, s1
+    jge r0, 2, .args_ok
+    lea r0, str_usage
+    call write_cstr_err
+    set r0, 2
+    dev DEV_EXIT
+
+.args_ok:
+    ; Register overlay rules and shapes
+    ld r4, [s2 + BUF_DATA]                  ; Node* cursor
+    ld r5, [s2 + BUF_LEN]
+    add r5, r4                              ; Node* end
+.over_loop:
+    jae r4, r5, .over_done
+    ld r0, [r4 + NODE_K]
+    jeq r0, NODE_RULE, .over_rule
+    jeq r0, NODE_SHAPE, .over_shape
+    ld r0, [r4 + NODE_FILE]
+    ld r1, [r4 + NODE_LINE]
+    lea r2, str_over_only
+    call die_msg
+.over_rule:
+    ld r1, [r4 + NODE_PTR]                  ; Rule* r
+    set r0, 1
+    st [r1 + RULE_OVER], r0
+    ld r2, [r1 + RULE_PAT]
+    ld r2, [r2 + PAT_TOK + TOK_V]           ; Sym* head
+    ld r0, [r2 + SYM_OVER]
+    st [r1 + RULE_OLDER], r0
+    st [r2 + SYM_OVER], r1
+    add r4, NODE_SIZE
+    jmp .over_loop
+.over_shape:
+    ld r1, [r4 + NODE_PTR]                  ; Shape* sh
+    ld r0, [ctx + CTX_OVERSHAPES]
+    st [r1 + SH_OLDER], r0
+    st [ctx + CTX_OVERSHAPES], r1
+    add r4, NODE_SIZE
+    jmp .over_loop
+
+.over_done:
+    ; Find tail of overshapes (CTX_LASTOVER) so normal shapes link behind overlays
+    ld r0, [ctx + CTX_OVERSHAPES]
+    jeq r0, 0, .no_lastover
+.find_lo:
+    ld r1, [r0 + SH_OLDER]
+    jeq r1, 0, .got_lo
+    mov r0, r1
+    jmp .find_lo
+.got_lo:
+    st [ctx + CTX_LASTOVER], r0
+.no_lastover:
+
+    ; Record extra CLI args: base = a + 2, count = argc - a - 2
+    mov r0, s1
+    add r0, 2
+    st [ctx + CTX_ARG_BASE], r0
+    mov r1, s0
+    sub r1, r0
+    st [ctx + CTX_ARG_COUNT], r1
+
+    ; Reset CTX_LINES, load IN.fi (argv[a]), parse into `top`
+    set r0, 0
+    st [ctx + CTX_LINES + BUF_LEN], r0
+    mov r0, s1
+    dev DEV_ARG
+    set r1, 0
+    call load_file
+    mov r0, s3                              ; top
+    set r1, 0
+    set r2, 0
+    call parse_blocks
+
+    ; Run settle loop
+    mov r0, s3
+    call settle
+
+    ; If any errors in final round: print "fiat: <errs>" to stderr and exit 1
+    ld r2, [ctx + CTX_ERRS + BUF_LEN]
+    jeq r2, 0, .write_out
+    lea r0, str_fiat_pfx
+    call write_cstr_err
+    set r0, 2                               ; stderr
+    ld r1, [ctx + CTX_ERRS + BUF_DATA]
+    ld r2, [ctx + CTX_ERRS + BUF_LEN]
+    dev DEV_WRITE
+    set r0, 1
+    dev DEV_EXIT
+
+.write_out:
+    ; Open OUT (argv[a + 1]) with O_WRONLY|O_CREAT|O_TRUNC (0x241)
+    mov r0, s1
+    add r0, 1
+    dev DEV_ARG
+    set r1, 0x241
+    dev DEV_OPEN
+    jlt r0, 0, .write_fail
+    mov s4, r0                              ; fd
+
+    ; Write full output buffer in a loop (handles partial writes)
+    ld s2, [ctx + CTX_OUT + BUF_DATA]
+    ld s3, [ctx + CTX_OUT + BUF_LEN]
+.w_loop:
+    jeq s3, 0, .w_done
+    mov r0, s4
+    mov r1, s2
+    mov r2, s3
+    dev DEV_WRITE
+    jle r0, 0, .write_fail
+    add s2, r0
+    sub s3, r0
+    jmp .w_loop
+.w_done:
+    mov r0, s4
+    dev DEV_CLOSE
+    jlt r0, 0, .write_fail
+    return
+
+.write_fail:
+    set r0, 0
+    set r1, 0
+    lea r2, str_cant_write
+    call die_msg
+
+; ---- String constants ----
+
+str_opt_with:
+    emit 1, "--with", 0
+str_usage:
+    emit 1, "usage: fiat [--with RULES.fi]... IN.fi OUT [ARG...]", 10, 0
+str_over_only:
+    emit 1, "an overlay holds only rules", 0
+str_cant_write:
+    emit 1, "cannot write output", 0
+align 4

@@ -1,0 +1,1012 @@
+; expr.fi – Expression evaluator with k-arithmetic, unknown propagation, and built-ins (PLAN M1 step 4).
+;
+; Layer: portable Lira (names only r0..r6, s0..s4, ctx).
+; Depends on: `dev.fi`, `state.fi`, `mem.fi`, `lex.fi`, `name.fi`.
+;
+; Calling convention:
+;   All public functions preserve s0..s4 and clobber only r0..r6.
+;
+; Public functions:
+;   tok_same(a=r0, na=r1, b=r2, nb=r3) -> r0 (1 if token spans equal, else 0)
+;   span_item(toks=r0, n=r1, idx_ptr=r2, out_toks_ptr=r3, out_n_ptr=r4)
+;   eval_span(toks=r0, n=r1, out_val=r2)
+
+; ---- Deep token span equality ----
+
+; tok_same(a=r0, na=r1, b=r2, nb=r3) -> r0 (1 if equal, 0 if not). Preserves s0..s4.
+tok_same:
+    begin
+    jne r1, r3, .no
+    push s0
+    push s1
+    push s2
+    mov s0, r0                              ; a cursor
+    mov s1, r2                              ; b cursor
+    mov s2, r1                              ; remaining count
+.loop:
+    jeq s2, 0, .yes
+    ld r0, [s0 + TOK_K]
+    ld r1, [s1 + TOK_K]
+    jne r0, r1, .no_pop
+    jeq r0, TOK_STR_K, .cmp_str
+    jeq r0, TOK_GRP_K, .cmp_grp
+    ; NUM, POS, ID, OP all compare TOK_V directly
+    ld r0, [s0 + TOK_V]
+    ld r1, [s1 + TOK_V]
+    jne r0, r1, .no_pop
+    jmp .next
+.cmp_str:
+    ld r2, [s0 + TOK_N]
+    ld r3, [s1 + TOK_N]
+    jne r2, r3, .no_pop
+    ld r0, [s0 + TOK_V]
+    ld r1, [s1 + TOK_V]
+    call mem_eq
+    jeq r0, 0, .no_pop
+    jmp .next
+.cmp_grp:
+    ld r0, [s0 + TOK_V]
+    ld r1, [s0 + TOK_N]
+    ld r2, [s1 + TOK_V]
+    ld r3, [s1 + TOK_N]
+    call tok_same
+    jeq r0, 0, .no_pop
+.next:
+    add s0, TOK_SIZE
+    add s1, TOK_SIZE
+    sub s2, 1
+    jmp .loop
+.yes:
+    set r0, 1
+    pop s2
+    pop s1
+    pop s0
+    return
+.no_pop:
+    pop s2
+    pop s1
+    pop s0
+.no:
+    set r0, 0
+    return
+
+; ---- Comma-separated item splitter ----
+
+; span_item(toks=r0, n=r1, idx_ptr=r2, out_toks_ptr=r3, out_n_ptr=r4) – extract next item. Preserves s0..s4.
+span_item:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r0                              ; toks
+    mov s1, r1                              ; n
+    ld s2, [r2 + 0]                         ; a = *idx_ptr
+    mov r5, s2                              ; i = a
+    set r6, 0                               ; depth d = 0
+.loop:
+    jae r5, s1, .done
+    mov r0, r5
+    mul r0, TOK_SIZE
+    add r0, s0
+    ld r1, [r0 + TOK_K]
+    jne r1, TOK_OP_K, .next
+    ld r1, [r0 + TOK_V]
+    ld r0, [ctx + CTX_OP_LP]
+    jeq r1, r0, .inc_d
+    ld r0, [ctx + CTX_OP_LB]
+    jeq r1, r0, .inc_d
+    ld r0, [ctx + CTX_OP_RP]
+    jeq r1, r0, .dec_d
+    ld r0, [ctx + CTX_OP_RB]
+    jeq r1, r0, .dec_d
+    ld r0, [ctx + CTX_OP_COMMA]
+    jne r1, r0, .next
+    jeq r6, 0, .done
+    jmp .next
+.inc_d:
+    add r6, 1
+    jmp .next
+.dec_d:
+    sub r6, 1
+.next:
+    add r5, 1
+    jmp .loop
+.done:
+    ; out_toks = toks + a * TOK_SIZE; out_n = (i > a) ? (i - a) : 0; *idx_ptr = i + 1
+    mov r0, s2
+    mul r0, TOK_SIZE
+    add r0, s0
+    st [r3 + 0], r0
+    mov r0, r5
+    sub r0, s2
+    jge r0, 0, .len_ok
+    set r0, 0
+.len_ok:
+    st [r4 + 0], r0
+    add r5, 1
+    st [r2 + 0], r5
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- Expression parser helpers ----
+
+; ex_peek(ex=r0, op_sym=r1) -> r0 (1 if next token is OP op_sym). Preserves s0..s4.
+ex_peek:
+    begin
+    ld r2, [r0 + EX_P]
+    ld r3, [r0 + EX_N]
+    jae r2, r3, .no
+    mul r2, TOK_SIZE
+    ld r3, [r0 + EX_TOKS]
+    add r3, r2
+    ld r2, [r3 + TOK_K]
+    jne r2, TOK_OP_K, .no
+    ld r2, [r3 + TOK_V]
+    jne r2, r1, .no
+    set r0, 1
+    return
+.no:
+    set r0, 0
+    return
+
+; ex_close(ex=r0, op_sym=r1) – expect op_sym, log error if missing, advance p. Preserves s0..s4.
+ex_close:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    mov s1, r1
+    call ex_peek
+    jne r0, 0, .adv
+    call err_begin
+    lea r0, str_missing
+    call err_cstr
+    ld r0, [s1 + SYM_NAME]
+    call err_cstr
+    call err_nl
+.adv:
+    ld r0, [s0 + EX_P]
+    add r0, 1
+    st [s0 + EX_P], r0
+    pop s1
+    pop s0
+    return
+
+; expr_prec(tok=r0) -> r0 (precedence 1..7, or 0 if not a binary operator). Preserves s0..s4.
+expr_prec:
+    begin
+    ld r1, [r0 + TOK_K]
+    jne r1, TOK_OP_K, .zero
+    ld r1, [r0 + TOK_V]
+    ld r2, [r1 + SYM_NAME]
+    ld1 r3, [r2 + 0]                        ; s[0]
+    ld1 r4, [r2 + 1]                        ; s[1] (0 if 1-char)
+    jeq r3, '=', .eq
+    jeq r3, '!', .ne
+    jeq r3, '<', .ltgt
+    jeq r3, '>', .ltgt
+    jeq r3, '|', .p2
+    jeq r3, '^', .p3
+    jeq r3, '&', .p4
+    jeq r3, '+', .p6
+    jeq r3, '-', .p6
+    jeq r3, '*', .p7
+    jeq r3, '/', .p7
+    jeq r3, '%', .p7
+.zero:
+    set r0, 0
+    return
+.eq:
+    jne r4, '=', .zero
+    set r0, 1
+    return
+.ne:
+    jeq r4, 0, .zero
+    set r0, 1
+    return
+.ltgt:
+    jeq r4, 0, .p1
+    jeq r4, '=', .p1
+    set r0, 5                               ; << or >>
+    return
+.p1:
+    set r0, 1
+    return
+.p2:
+    set r0, 2
+    return
+.p3:
+    set r0, 3
+    return
+.p4:
+    set r0, 4
+    return
+.p6:
+    set r0, 6
+    return
+.p7:
+    set r0, 7
+    return
+
+; ---- Binary operator evaluation (SPEC §4) ----
+
+; eval_binary(op_sym=r0, prec=r1, a_val=r2, b_val=r3, out_val=r4) – Preserves s0..s4.
+eval_binary:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; op Sym*
+    mov s1, r1                              ; prec
+    mov s2, r2                              ; a Val*
+    mov s3, r3                              ; b Val*
+    mov s4, r4                              ; out Val*
+
+    ld r0, [s2 + VAL_ST]
+    jne r0, VAL_INT, .ret_unk
+    ld r0, [s3 + VAL_ST]
+    jne r0, VAL_INT, .ret_unk
+
+    ld r5, [s2 + VAL_V]                     ; x = a.v
+    ld r6, [s3 + VAL_V]                     ; y = b.v
+    ld r0, [s0 + SYM_NAME]
+    ld1 r1, [r0 + 0]                        ; c0 = s[0]
+    ld1 r2, [r0 + 1]                        ; c1 = s[1]
+
+    ; k-arithmetic for + and -
+    jne r1, '+', .chk_sub_k
+    ld r3, [s2 + VAL_K]
+    ld r4, [s3 + VAL_K]
+    add r3, r4
+    jgt r3, 1, .chk_sub_k
+    add r5, r6
+    jmp .ret_int_k
+.chk_sub_k:
+    jne r1, '-', .dispatch
+    ld r3, [s2 + VAL_K]
+    ld r4, [s3 + VAL_K]
+    jlt r3, r4, .dispatch
+    sub r3, r4
+    sub r5, r6
+    jmp .ret_int_k
+
+.dispatch:
+    set r3, 0                               ; result k = 0 for all other ops
+    jeq s1, 1, .cmp
+    jeq s1, 2, .b_or
+    jeq s1, 3, .b_xor
+    jeq s1, 4, .b_and
+    jeq s1, 5, .shift
+    jeq s1, 6, .addsub
+    ; prec 7: * / %
+    jeq r1, '*', .b_mul
+    ; / or %
+    jne r6, 0, .div_nz
+    lea r0, str_div_zero
+    call err_msg
+    jmp .ret_unk
+.div_nz:
+    ; Special case y == -1 to avoid signed overflow on INT64_MIN / -1
+    jne r6, -1, .div_gen
+    jeq r1, '%', .ret_zero
+    set r0, 0
+    sub r0, r5
+    mov r5, r0
+    jmp .ret_int_k
+.ret_zero:
+    set r5, 0
+    jmp .ret_int_k
+.div_gen:
+    ; Signed truncating division/remainder via unsigned div/rem
+    ; sign_q = (x < 0) ^ (y < 0), sign_r = (x < 0)
+    set r2, 0                               ; r2 = x_neg
+    jge r5, 0, .x_pos
+    set r2, 1
+    set r0, 0
+    sub r0, r5
+    mov r5, r0                              ; |x|
+.x_pos:
+    set r4, 0                               ; r4 = y_neg
+    jge r6, 0, .y_pos
+    set r4, 1
+    set r0, 0
+    sub r0, r6
+    mov r6, r0                              ; |y|
+.y_pos:
+    jeq r1, '%', .do_rem
+    div r5, r6
+    xor r2, r4
+    jeq r2, 0, .ret_int_k
+    set r0, 0
+    sub r0, r5
+    mov r5, r0
+    jmp .ret_int_k
+.do_rem:
+    rem r5, r6
+    jeq r2, 0, .ret_int_k
+    set r0, 0
+    sub r0, r5
+    mov r5, r0
+    jmp .ret_int_k
+
+.b_mul:
+    mul r5, r6
+    jmp .ret_int_k
+.addsub:
+    jeq r1, '+', .b_add
+    sub r5, r6
+    jmp .ret_int_k
+.b_add:
+    add r5, r6
+    jmp .ret_int_k
+.b_or:
+    or r5, r6
+    jmp .ret_int_k
+.b_xor:
+    xor r5, r6
+    jmp .ret_int_k
+.b_and:
+    and r5, r6
+    jmp .ret_int_k
+
+.shift:
+    jlt r6, 0, .bad_shift
+    jgt r6, 63, .bad_shift
+    jeq r6, 0, .ret_int_k
+    jeq r1, '<', .shl_loop
+.sar_loop:
+    sar r5, 1
+    sub r6, 1
+    jne r6, 0, .sar_loop
+    jmp .ret_int_k
+.shl_loop:
+    shl r5, 1
+    sub r6, 1
+    jne r6, 0, .shl_loop
+    jmp .ret_int_k
+.bad_shift:
+    lea r0, str_bad_shift
+    call err_msg
+    jmp .ret_unk
+
+.cmp:
+    jeq r1, '=', .c_eq
+    jeq r1, '!', .c_ne
+    jeq r1, '<', .c_lt
+    ; > or >=
+    jne r2, 0, .c_ge
+    jgt r5, r6, .c_true
+    jmp .c_false
+.c_ge:
+    jge r5, r6, .c_true
+    jmp .c_false
+.c_lt:
+    jne r2, 0, .c_le
+    jlt r5, r6, .c_true
+    jmp .c_false
+.c_le:
+    jle r5, r6, .c_true
+    jmp .c_false
+.c_eq:
+    jeq r5, r6, .c_true
+    jmp .c_false
+.c_ne:
+    jne r5, r6, .c_true
+.c_false:
+    set r5, 0
+    jmp .ret_int_k
+.c_true:
+    set r5, 1
+
+.ret_int_k:
+    set r0, VAL_INT
+    st [s4 + VAL_ST], r0
+    st [s4 + VAL_K], r3
+    st [s4 + VAL_V], r5
+    set r0, 0
+    st [s4 + VAL_B], r0
+    st [s4 + VAL_CLS], r0
+    jmp .done
+.ret_unk:
+    mov r0, s4
+    call val_zero
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- Atom evaluation ----
+
+; eval_atom(ex=r0, out_val=r1) – evaluate one primary/unary expression. Preserves s0..s4.
+eval_atom:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; s0 = Ex*
+    mov s1, r1                              ; s1 = out Val*
+
+    mov r0, s1
+    call val_zero
+    ld r2, [s0 + EX_P]
+    ld r3, [s0 + EX_N]
+    jb r2, r3, .has_tok
+    lea r0, str_expr_early
+    call err_msg
+    jmp .done
+
+.has_tok:
+    ; s2 = &ex->toks[ex->p++]
+    mov r3, r2
+    add r3, 1
+    st [s0 + EX_P], r3
+    mul r2, TOK_SIZE
+    ld s2, [s0 + EX_TOKS]
+    add s2, r2
+
+    ld r0, [s2 + TOK_K]
+    jeq r0, TOK_NUM_K, .a_num
+    jeq r0, TOK_STR_K, .a_str
+    jeq r0, TOK_POS_K, .a_pos
+    jeq r0, TOK_GRP_K, .a_grp
+    jeq r0, TOK_OP_K, .a_op
+    jeq r0, TOK_ID_K, .a_id
+    jmp .unexpected
+
+.a_num:
+    set r0, VAL_INT
+    st [s1 + VAL_ST], r0
+    ld r0, [s2 + TOK_V]
+    st [s1 + VAL_V], r0
+    jmp .done
+
+.a_str:
+    set r0, VAL_BYTES
+    st [s1 + VAL_ST], r0
+    ld r0, [s2 + TOK_N]
+    st [s1 + VAL_V], r0
+    ld r0, [s2 + TOK_V]
+    st [s1 + VAL_B], r0
+    jmp .done
+
+.a_pos:
+    set r0, VAL_INT
+    st [s1 + VAL_ST], r0
+    set r0, 1
+    st [s1 + VAL_K], r0
+    ld r0, [s2 + TOK_V]
+    st [s1 + VAL_V], r0
+    jmp .done
+
+.a_grp:
+    ld r0, [s2 + TOK_V]
+    ld r1, [s2 + TOK_N]
+    mov r2, s1
+    call eval_span
+    jmp .done
+
+.a_op:
+    ld s3, [s2 + TOK_V]                     ; op Sym*
+    ld r0, [ctx + CTX_OP_LP]
+    jeq s3, r0, .a_paren
+    ld r0, [ctx + CTX_OP_MINUS]
+    jeq s3, r0, .a_unary
+    ld r0, [ctx + CTX_OP_TILDE]
+    jeq s3, r0, .a_unary
+    ld r0, [ctx + CTX_OP_BANG]
+    jeq s3, r0, .a_unary
+    jmp .unexpected
+
+.a_paren:
+    mov r0, s0
+    set r1, 1
+    mov r2, s1
+    call eval_expr
+    mov r0, s0
+    ld r1, [ctx + CTX_OP_RP]
+    call ex_close
+    jmp .done
+
+.a_unary:
+    mov r0, s0
+    mov r1, s1
+    call eval_atom
+    ld r0, [s1 + VAL_ST]
+    jne r0, VAL_INT, .u_unk
+    ld r2, [s1 + VAL_V]
+    ld r0, [ctx + CTX_OP_MINUS]
+    jeq s3, r0, .u_neg
+    ld r0, [ctx + CTX_OP_TILDE]
+    jeq s3, r0, .u_not
+    ; !v
+    set r3, 0
+    jne r2, 0, .u_set
+    set r3, 1
+    jmp .u_set
+.u_neg:
+    set r3, 0
+    sub r3, r2
+    jmp .u_set
+.u_not:
+    set r3, -1
+    xor r3, r2
+.u_set:
+    set r0, 0
+    st [s1 + VAL_K], r0
+    st [s1 + VAL_V], r3
+    st [s1 + VAL_CLS], r0
+    jmp .done
+.u_unk:
+    mov r0, s1
+    call val_zero
+    jmp .done
+
+; ---- Identifier / built-in calls / ghost reads ----
+.a_id:
+    ld s3, [s2 + TOK_V]                     ; s3 = Sym*
+    ; Check known(...) or last(...)
+    mov r0, s0
+    ld r1, [ctx + CTX_OP_LP]
+    call ex_peek
+    jeq r0, 0, .id_no_call
+    ld r0, [ctx + CTX_KW_KNOWN]
+    jeq s3, r0, .do_kl
+    ld r0, [ctx + CTX_KW_LAST]
+    jeq s3, r0, .do_kl
+    ld r0, [ctx + CTX_KW_FITS]
+    jeq s3, r0, .do_builtin
+    ld r0, [ctx + CTX_KW_LEN]
+    jeq s3, r0, .do_builtin
+    ld r0, [ctx + CTX_KW_FILE]
+    jeq s3, r0, .do_builtin
+    ld r0, [ctx + CTX_KW_ARG]
+    jeq s3, r0, .do_builtin
+    jmp .id_no_call
+
+.do_kl:
+    ; known(G) / last(G) / known(G[E]) / last(G[E])
+    ld r0, [s0 + EX_P]
+    add r0, 1                               ; skip '('
+    ld r1, [s0 + EX_N]
+    mov r2, s2                              ; fallback tok
+    jae r0, r1, .kl_got_nm
+    mov r3, r0
+    mul r3, TOK_SIZE
+    ld r2, [s0 + EX_TOKS]
+    add r2, r3
+.kl_got_nm:
+    add r0, 1
+    st [s0 + EX_P], r0
+    ; Check nm.k == ID && nm.v->ghost != 0
+    ld r0, [r2 + TOK_K]
+    jne r0, TOK_ID_K, .kl_not_ghost
+    ld s4, [r2 + TOK_V]                     ; s4 = ghost Sym*
+    ld r0, [s4 + SYM_GHOST]
+    jeq r0, 0, .kl_not_ghost
+
+    ; Check optional `[E]`
+    mov r0, s0
+    ld r1, [ctx + CTX_OP_LB]
+    call ex_peek
+    jeq r0, 0, .kl_reg
+
+    ; Ghost memory: skip '[', eval index, skip ']', skip ')'
+    ld r0, [s0 + EX_P]
+    add r0, 1
+    st [s0 + EX_P], r0
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, VAL_SIZE
+    call arena_alloc
+    push r0                                 ; temp Val* for index
+    mov r2, r0
+    mov r0, s0
+    set r1, 1
+    call eval_expr
+    ld r0, [s0 + EX_P]
+    add r0, 2                               ; skip ']' and ')'
+    st [s0 + EX_P], r0
+    pop r2                                  ; index Val*
+    ld r0, [r2 + VAL_ST]
+    jne r0, VAL_INT, .kl_unk_idx
+    ld r1, [r2 + VAL_V]                     ; idx
+    ld r0, [ctx + CTX_KW_KNOWN]
+    jeq s3, r0, .kl_gmem_known
+    ; last(G[idx])
+    mov r0, s4
+    call gcell_of
+    mov r1, r0
+    add r1, GC_LAST
+    mov r0, s1
+    call val_copy
+    set r0, 0
+    st [s1 + VAL_CLS], r0
+    jmp .done
+.kl_gmem_known:
+    mov r0, s4
+    mov r2, s1
+    call gmem_read
+    jmp .kl_ret_known
+.kl_unk_idx:
+    ld r0, [ctx + CTX_KW_KNOWN]
+    jne s3, r0, .done                       ; last() -> UNK (s1 already zeroed)
+    set r0, VAL_INT
+    st [s1 + VAL_ST], r0                    ; known() -> 0
+    jmp .done
+
+.kl_reg:
+    ld r0, [s0 + EX_P]
+    add r0, 1                               ; skip ')'
+    st [s0 + EX_P], r0
+    ld r0, [ctx + CTX_KW_KNOWN]
+    jeq s3, r0, .kl_greg_known
+    ; last(G)
+    mov r0, s1
+    mov r1, s4
+    add r1, SYM_GLAST
+    call val_copy
+    set r0, 0
+    st [s1 + VAL_CLS], r0
+    jmp .done
+.kl_greg_known:
+    mov r0, s4
+    mov r1, s1
+    call greg_read
+.kl_ret_known:
+    ld r2, [s1 + VAL_ST]
+    mov r0, s1
+    call val_zero
+    set r0, VAL_INT
+    st [s1 + VAL_ST], r0
+    jeq r2, VAL_UNK, .done
+    set r0, 1
+    st [s1 + VAL_V], r0
+    jmp .done
+
+.kl_not_ghost:
+    ; Skip until ')'
+.kl_skip:
+    ld r0, [s0 + EX_P]
+    ld r1, [s0 + EX_N]
+    jae r0, r1, .kl_skip_end
+    mov r0, s0
+    ld r1, [ctx + CTX_OP_RP]
+    call ex_peek
+    jne r0, 0, .kl_skip_end
+    ld r0, [s0 + EX_P]
+    add r0, 1
+    st [s0 + EX_P], r0
+    jmp .kl_skip
+.kl_skip_end:
+    ld r0, [s0 + EX_P]
+    add r0, 1
+    st [s0 + EX_P], r0
+    ld r0, [ctx + CTX_KW_KNOWN]
+    jne s3, r0, .done
+    set r0, VAL_INT
+    st [s1 + VAL_ST], r0                    ; known(non-ghost) = 0
+    jmp .done
+
+.do_builtin:
+    ; fits(a, b) | len(a) | file(a) | arg(a)
+    ld r0, [s0 + EX_P]
+    add r0, 1                               ; skip '('
+    st [s0 + EX_P], r0
+    ; Allocate Val a and Val b on arena S (80 bytes)
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, 80
+    call arena_alloc
+    mov s4, r0                              ; s4 = &a, s4+40 = &b
+    mov r0, s0
+    set r1, 1
+    mov r2, s4
+    call eval_expr
+    mov r0, s0
+    ld r1, [ctx + CTX_OP_COMMA]
+    call ex_peek
+    jeq r0, 0, .bi_close
+    ld r0, [s0 + EX_P]
+    add r0, 1
+    st [s0 + EX_P], r0
+    mov r0, s0
+    set r1, 1
+    mov r2, s4
+    add r2, VAL_SIZE
+    call eval_expr
+.bi_close:
+    mov r0, s0
+    ld r1, [ctx + CTX_OP_RP]
+    call ex_close
+
+    ld r0, [ctx + CTX_KW_FITS]
+    jeq s3, r0, .bi_fits
+    ld r0, [ctx + CTX_KW_LEN]
+    jeq s3, r0, .bi_len
+    ld r0, [ctx + CTX_KW_ARG]
+    jeq s3, r0, .bi_arg
+
+    ; file(path)
+    ld r0, [s4 + VAL_ST]
+    jne r0, VAL_BYTES, .done
+    ld r0, [s4 + VAL_B]
+    ld r1, [s4 + VAL_V]
+    call sym_intern
+    mov r5, r0                              ; Sym* f
+    ld r0, [r5 + SYM_LOADED]
+    jne r0, 0, .file_cached
+    set r0, 1
+    st [r5 + SYM_LOADED], r0
+    push r5
+    ld r0, [r5 + SYM_NAME]
+    mov r1, r5
+    add r1, SYM_FILEN
+    call slurp_file
+    pop r5
+    st [r5 + SYM_FILE], r0
+.file_cached:
+    ld r0, [r5 + SYM_FILE]
+    jne r0, 0, .file_ok
+    push r5
+    call err_begin
+    lea r0, str_cant_read_sp
+    call err_cstr
+    pop r5
+    ld r0, [r5 + SYM_NAME]
+    call err_cstr
+    call err_nl
+    jmp .done
+.file_ok:
+    set r1, VAL_BYTES
+    st [s1 + VAL_ST], r1
+    st [s1 + VAL_B], r0
+    ld r1, [r5 + SYM_FILEN]
+    st [s1 + VAL_V], r1
+    jmp .done
+
+.bi_fits:
+    ld r0, [s4 + VAL_ST]
+    jne r0, VAL_INT, .done
+    ld r0, [s4 + VAL_SIZE + VAL_ST]
+    jne r0, VAL_INT, .done
+    ld r2, [s4 + VAL_V]                     ; n
+    ld r3, [s4 + VAL_SIZE + VAL_V]          ; v
+    set r0, VAL_INT
+    st [s1 + VAL_ST], r0
+    jge r2, 64, .fits_yes
+    jle r2, 0, .done                        ; fits_no (VAL_V already 0)
+    ; Compute lim = 1 << (n - 1)
+    set r4, 1
+    mov r5, r2
+    sub r5, 1
+.fits_shl:
+    jeq r5, 0, .fits_cmp
+    shl r4, 1
+    sub r5, 1
+    jmp .fits_shl
+.fits_cmp:
+    jge r3, r4, .done                       ; v >= lim -> 0
+    set r5, 0
+    sub r5, r4                              ; -lim
+    jlt r3, r5, .done                       ; v < -lim -> 0
+.fits_yes:
+    set r0, 1
+    st [s1 + VAL_V], r0
+    jmp .done
+
+.bi_len:
+    ld r0, [s4 + VAL_ST]
+    jne r0, VAL_BYTES, .done
+    set r0, VAL_INT
+    st [s1 + VAL_ST], r0
+    ld r0, [s4 + VAL_V]
+    st [s1 + VAL_V], r0
+    jmp .done
+
+.bi_arg:
+    ld r0, [s4 + VAL_ST]
+    jne r0, VAL_INT, .done
+    ld r2, [s4 + VAL_V]                     ; i
+    set r0, VAL_BYTES
+    st [s1 + VAL_ST], r0
+    jlt r2, 0, .arg_empty
+    ld r3, [ctx + CTX_ARG_COUNT]
+    jae r2, r3, .arg_empty
+    ld r3, [ctx + CTX_ARG_BASE]
+    add r0, r2
+    mov r0, r2
+    add r0, r3
+    dev DEV_ARG
+    jeq r0, 0, .arg_empty
+    mov r5, r0
+    call cstr_len
+    st [s1 + VAL_B], r5
+    st [s1 + VAL_V], r0
+    jmp .done
+.arg_empty:
+    lea r0, str_empty
+    st [s1 + VAL_B], r0
+    set r0, 0
+    st [s1 + VAL_V], r0
+    jmp .done
+
+.id_no_call:
+    ; Ghost memory read `g[E]` if s3->ghost && peek('[')
+    ld r0, [s3 + SYM_GHOST]
+    jeq r0, 0, .id_plain
+    mov r0, s0
+    ld r1, [ctx + CTX_OP_LB]
+    call ex_peek
+    jeq r0, 0, .id_plain
+    ld r0, [s0 + EX_P]
+    add r0, 1                               ; skip '['
+    st [s0 + EX_P], r0
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, VAL_SIZE
+    call arena_alloc
+    push r0
+    mov r2, r0
+    mov r0, s0
+    set r1, 1
+    call eval_expr
+    ld r0, [s0 + EX_P]
+    add r0, 1                               ; skip ']'
+    st [s0 + EX_P], r0
+    pop r2
+    ld r0, [r2 + VAL_ST]
+    jne r0, VAL_INT, .done
+    mov r0, s3
+    ld r1, [r2 + VAL_V]
+    mov r2, s1
+    call gmem_read
+    set r0, 0
+    st [s1 + VAL_CLS], r0
+    jmp .done
+
+.id_plain:
+    mov r0, s3
+    mov r1, s1
+    call name_read
+    set r0, 0
+    st [s1 + VAL_CLS], r0
+    jmp .done
+
+.unexpected:
+    call err_begin
+    lea r0, str_unexpected
+    call err_cstr
+    ld r0, [s2 + TOK_V]
+    ld r0, [r0 + SYM_NAME]
+    call err_cstr
+    call err_nl
+
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- Precedence-climbing expression evaluator ----
+
+; eval_expr(ex=r0, lv=r1, out_val=r2) – Preserves s0..s4.
+eval_expr:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; Ex*
+    mov s1, r1                              ; min prec lv
+    mov s2, r2                              ; out Val* (accumulates `a`)
+
+    mov r0, s0
+    mov r1, s2
+    call eval_atom
+
+.loop:
+    ld r0, [s0 + EX_P]
+    ld r1, [s0 + EX_N]
+    jae r0, r1, .done
+    mul r0, TOK_SIZE
+    ld r1, [s0 + EX_TOKS]
+    add r0, r1
+    mov s3, r0                              ; s3 = &toks[p]
+    call expr_prec
+    jeq r0, 0, .done
+    jlt r0, s1, .done
+    mov s4, r0                              ; s4 = p (op precedence)
+    ; Advance ex->p
+    ld r1, [s0 + EX_P]
+    add r1, 1
+    st [s0 + EX_P], r1
+
+    ; Allocate temp Val b on arena S and eval RHS with lv = p + 1
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, VAL_SIZE
+    call arena_alloc
+    push r0                                 ; save b Val*
+    mov r2, r0
+    mov r0, s0
+    mov r1, s4
+    add r1, 1
+    call eval_expr
+    pop r3                                  ; b Val*
+    ld r0, [s3 + TOK_V]                     ; op Sym*
+    mov r1, s4                              ; prec
+    mov r2, s2                              ; a Val*
+    mov r4, s2                              ; out Val* (in place)
+    call eval_binary
+    jmp .loop
+
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; eval_span(toks=r0, n=r1, out_val=r2) – evaluate complete expression span. Preserves s0..s4.
+eval_span:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r0
+    mov s1, r1
+    mov s2, r2
+    ; Allocate 24-byte Ex on arena S
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, EX_SIZE
+    call arena_alloc
+    st [r0 + EX_TOKS], s0
+    st [r0 + EX_N], s1
+    set r1, 0
+    st [r0 + EX_P], r1
+    push r0
+    set r1, 1
+    mov r2, s2
+    call eval_expr
+    pop r0
+    ld r1, [r0 + EX_P]
+    jeq r1, s1, .ok
+    lea r0, str_trailing
+    call err_msg
+.ok:
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- String constants ----
+
+str_missing:
+    emit 1, "missing ", 0
+str_div_zero:
+    emit 1, "division by zero", 0
+str_bad_shift:
+    emit 1, "shift out of range", 0
+str_expr_early:
+    emit 1, "expression ends early", 0
+str_unexpected:
+    emit 1, "unexpected ", 0
+str_trailing:
+    emit 1, "trailing tokens", 0
+str_cant_read_sp:
+    emit 1, "cannot read ", 0
+align 4

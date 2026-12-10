@@ -4,10 +4,11 @@
 ;
 ; Memory layout at `ctx` (4096-byte page allocated by `linux.fi` or host):
 ;   [0x000..0x07F]  fiat_dev table (16 * 8-byte C-ABI function pointers)
-;   [0x080..0x0FF]  small scratch (160..191 u64 fmt, 192..239 lex/parse temps)
+;   [0x080..0x0FF]  small scratch (160..191 dec fmt, 192..239 lex/parse temps)
 ;   [0x100..0x107]  CTX_SP (Linux initial stack pointer, owned by `linux.fi`)
-;   [0x200..0x2FF]  arenas, buffers, symbol/ghost tables, round state
+;   [0x200..0x2FF]  arenas, buffers, symbol/ghost tables
 ;   [0x300..0x41F]  interned keyword and operator Sym* cache
+;   [0x420..0x4FF]  settling / execution world state
 ;
 ; All struct fields are 8-byte aligned so portable Lira loads/stores are naturally
 ; aligned on both x86-64 and AArch64.
@@ -74,6 +75,18 @@ let SYM_SIZE   = 288
 
 let SYMTAB_N    = 16384                     ; 2^14 buckets (128 KiB)
 let SYMTAB_MASK = 16383
+
+; ---- Ghost memory cell struct (112 bytes) ----
+let GC_SYM     = 0                          ; Sym* ghost array name
+let GC_IDX     = 8                          ; i64 index
+let GC_VAL     = 16                         ; current round Val (40 bytes: 16..55)
+let GC_LAST    = 56                         ; previous round end Val (40 bytes: 56..95)
+let GC_ROUND   = 96                         ; round when GC_VAL was written
+let GC_NEXT    = 104                        ; next GCell* in bucket
+let GC_SIZE    = 112
+
+let GTAB_N     = 4096                       ; 2^12 buckets (32 KiB)
+let GTAB_MASK  = 4095
 
 ; ---- Source Line struct (32 bytes) ----
 let LINE_TOKS  = 0                          ; Tok* array
@@ -145,13 +158,42 @@ let SH_BODY    = 32                         ; Buf of body Nodes (24 bytes: 32..5
 let SH_OLDER   = 56                         ; next older Shape*
 let SH_SIZE    = 64
 
-; ---- Offsets inside `ctx` ----
+; ---- Expression cursor struct (24 bytes) ----
+let EX_TOKS    = 0                          ; Tok*
+let EX_N       = 8                          ; token count
+let EX_P       = 16                         ; current index
+let EX_SIZE    = 24
+
+; ---- Execution Item, Capture, and Shape Win structs ----
+let ITEM_NODE  = 0                          ; Node*
+let ITEM_CAPS  = 8                          ; Cap*
+let ITEM_HASD  = 16                         ; 1 if d is bound
+let ITEM_D     = 24                         ; captured $ position
+let ITEM_PATH  = 32                         ; char* invocation path
+let ITEM_SIZE  = 40
+
+let CAP_NAME   = 0                          ; Sym*
+let CAP_TOKS   = 8                          ; Tok* (for token capture)
+let CAP_NT     = 16                         ; token count
+let CAP_ITEMS  = 24                         ; Item* (for run/gap capture)
+let CAP_NI     = 32                         ; item count
+let CAP_NEXT   = 40                         ; next Cap*
+let CAP_SIZE   = 48
+
+let WIN_SHAPE  = 0                          ; Shape*
+let WIN_CAPS   = 8                          ; Cap*
+let WIN_USED   = 16                         ; number of items consumed
+let WIN_SIZE   = 24
+
+; ---- Offsets inside `ctx` (0x200..0x2FF) ----
 let CTX_ARENA_P  = 0x200                    ; Arena (32 bytes)
 let CTX_ARENA_S  = 0x220                    ; Arena (32 bytes)
 let CTX_OUT      = 0x240                    ; Buf   (24 bytes)
 let CTX_ERRS     = 0x258                    ; Buf   (24 bytes)
 let CTX_LINES    = 0x270                    ; Buf   (24 bytes, array of Line structs)
-let CTX_SYMTAB   = 0x288                    ; Sym** (pointer to SYMTAB_N bucket array)
+let CTX_SYMTAB   = 0x288                    ; Sym** (SYMTAB_N buckets)
+let CTX_GTAB     = 0x290                    ; GCell** (GTAB_N buckets)
+let CTX_EMPTY_SYM = 0x298                   ; Sym* for ""
 
 ; ---- Interned keyword / operator Sym* cache (0x300..0x41F) ----
 let CTX_KW_END     = 0x300
@@ -188,3 +230,26 @@ let CTX_KW_AT      = 0x3F0                  ; "@"
 let CTX_OP_MINUS   = 0x3F8                  ; "-"
 let CTX_OP_TILDE   = 0x400                  ; "~"
 let CTX_OP_BANG    = 0x408                  ; "!"
+
+; ---- World / settling state (0x420..0x4FF) ----
+let CTX_ROUND      = 0x420                  ; current round (1, 2, ...)
+let CTX_CHANGED    = 0x428                  ; 1 if world changed this round
+let CTX_MOVED      = 0x430                  ; 1 if any ratchet floor moved
+let CTX_NDECREED   = 0x438                  ; decrees made this round
+let CTX_LAST_NDEC  = 0x440                  ; decrees made previous round
+let CTX_FLOW       = 0x448                  ; ghost register epoch
+let CTX_POS        = 0x450                  ; output cursor address
+let CTX_ORG        = 0x458                  ; pending org target
+let CTX_HAS_ORG    = 0x460                  ; 1 if org ran in current cell
+let CTX_SCOPE      = 0x468                  ; Sym* current top-level label scope
+let CTX_SHAPES     = 0x470                  ; Shape* active shapes
+let CTX_OVERSHAPES = 0x478                  ; Shape* overlay shapes
+let CTX_LASTOVER   = 0x480                  ; Shape* tail of overlay shapes
+let CTX_CELL       = 0x488                  ; current top-level cell index
+let CTX_COUNT      = 0x490                  ; invocation ordinal in current arm
+let CTX_DYN        = 0x498                  ; char* current invocation path
+let CTX_UNDER      = 0x4A0                  ; Rule* currently executing rule
+let CTX_AT_FILE    = 0x4A8                  ; char* current cell file
+let CTX_AT_LINE    = 0x4B0                  ; int64 current cell line
+let CTX_ARG_BASE   = 0x4B8                  ; DEV_ARG index of arg(0)
+let CTX_ARG_COUNT  = 0x4C0                  ; number of extra CLI args

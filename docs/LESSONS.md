@@ -15,3 +15,11 @@ Recurring pitfalls and their recoveries. Read before starting work; add an entry
 - **Cancel CI in-progress only on pull requests, never on `master`/`main`.** Cancelling in-progress runs on the default branch starves branch-level checks when commits land quickly.
   - Do: set `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` in `.github/workflows/ci.yml`.
   - Borrowed from `yrashk/ycxx`.
+
+- **Never zero an `out` struct before reading potentially aliasing inputs in Lira.** `eval_expr` passed `out == a` to `eval_binary`, which called `val_zero(out)` before reading `a.st`, causing 30/93 conformance cases to return `unknown` at once.
+  - Do: read all input fields (or only zero `out` on error/unknown exit paths) whenever an output pointer may alias an input pointer.
+  - Learned during M1 (`src/expr.fi`).
+
+- **Lira `div`/`rem` are unsigned and shifts require constant counts.** Fiat's expression `/` and `%` are signed truncating toward zero (with `INT64_MIN / -1` wrapping), and `<<`/`>>` take dynamic counts 0..63.
+  - Do: handle signs explicitly around Lira `div`/`rem` and loop 1-bit `shl`/`sar` for variable shift counts.
+  - Learned during M1 (`src/expr.fi`).

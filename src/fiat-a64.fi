@@ -1,0 +1,14 @@
+; fiat-a64.fi – Self-hosted Fiat assembler targeting AArch64 Linux (PLAN M1/M3).
+;
+; Layer: top-level executable composition (lira-a64 + std + elf + linux + core).
+; Build: build/fiat0 src/fiat-a64.fi build/fiat-a64
+
+include "../lib/lira-a64.fi"
+include "../lib/std.fi"
+include "../lib/elf.fi"
+include "../lib/linux.fi"
+include "main.fi"
+
+image_end:
+org image_end + 8192
+bss_end:

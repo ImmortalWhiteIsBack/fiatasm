@@ -1,0 +1,346 @@
+; settle.fi – Multi-round fixed-point settling loop and convergence checks (PLAN M1 step 6).
+;
+; Layer: portable Lira (names only r0..r6, s0..s4, ctx).
+; Depends on: `dev.fi`, `state.fi`, `mem.fi`, `lex.fi`, `block.fi`, `name.fi`, `expr.fi`, `match.fi`, `exec.fi`.
+;
+; Calling convention:
+;   settle(top_nodes_buf=r0) – runs rounds until fixed point (SPEC §6).
+;   Preserves s0..s4. Dies on counterfeit (> 64 consecutive quiet rounds).
+
+; settle(top_nodes_buf=r0) – settle top-level program until decrees, floors and ghosts converge.
+settle:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+
+    ld s0, [r0 + BUF_DATA]                  ; s0 = Node* top
+    ld r1, [r0 + BUF_LEN]
+    set r2, NODE_SIZE
+    div r1, r2
+    mov s1, r1                              ; s1 = top.c (node count)
+
+    ; Build top-level Item[top.c + 1] on permanent arena (persists across rounds)
+    mov r1, s1
+    add r1, 1
+    mul r1, ITEM_SIZE
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    call arena_alloc
+    mov s2, r0                              ; s2 = Item* it
+
+    set r3, 0                               ; i = 0
+    mov r4, s0                              ; Node* cursor
+    mov r5, s2                              ; Item* cursor
+    lea r6, str_empty
+.init_it:
+    jae r3, s1, .init_done
+    st [r5 + ITEM_NODE], r4
+    st [r5 + ITEM_PATH], r6
+    add r4, NODE_SIZE
+    add r5, ITEM_SIZE
+    add r3, 1
+    jmp .init_it
+
+.init_done:
+    set s3, 0                               ; s3 = quiet rounds counter
+
+.round_loop:
+    ; Increment round; reset per-round state
+    ld r0, [ctx + CTX_ROUND]
+    add r0, 1
+    st [ctx + CTX_ROUND], r0
+    set r1, 0
+    jne r0, 1, .not_r1
+    set r1, 1
+.not_r1:
+    st [ctx + CTX_CHANGED], r1
+    set r1, 0
+    st [ctx + CTX_MOVED], r1
+    st [ctx + CTX_NDECREED], r1
+    ld r2, [ctx + CTX_FLOW]
+    add r2, 1
+    st [ctx + CTX_FLOW], r2
+    st [ctx + CTX_POS], r1
+    st [ctx + CTX_OUT + BUF_LEN], r1
+    st [ctx + CTX_ERRS + BUF_LEN], r1
+    ld r2, [ctx + CTX_EMPTY_SYM]
+    st [ctx + CTX_SCOPE], r2
+    st [ctx + CTX_SHAPES], r1
+    ld r2, [ctx + CTX_LASTOVER]
+    jeq r2, 0, .no_lo
+    st [r2 + SH_OLDER], r1
+.no_lo:
+
+    ; Execute every top-level cell i = 0..top.c-1
+    set s4, 0                               ; s4 = i
+.cell_loop:
+    jae s4, s1, .round_end
+    mov r5, s4
+    mul r5, NODE_SIZE
+    add r5, s0                              ; r5 = &top[i]
+    ld r0, [r5 + NODE_K]
+    jeq r0, NODE_RULE, .reg_rule
+    jeq r0, NODE_SHAPE, .reg_shape
+
+    ; Wipe per-cell scratch arena S
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    call arena_wipe
+    st [ctx + CTX_CELL], s4
+    set r0, 0
+    st [ctx + CTX_COUNT], r0
+    lea r1, str_empty
+    st [ctx + CTX_DYN], r1
+    st [ctx + CTX_UNDER], r0
+    st [ctx + CTX_HAS_ORG], r0
+    ld r0, [r5 + NODE_FILE]
+    st [ctx + CTX_AT_FILE], r0
+    ld r0, [r5 + NODE_LINE]
+    st [ctx + CTX_AT_LINE], r0
+
+    ; Try top-level shape window
+    push r5
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, WIN_SIZE
+    call arena_alloc
+    mov r6, r0                              ; Win* w
+    pop r5
+    push r5
+    push r6
+    mov r0, s4
+    mul r0, ITEM_SIZE
+    add r0, s2                              ; &it[i]
+    mov r1, s1
+    sub r1, s4                              ; top.c - i
+    mov r2, r6
+    call shape_window
+    pop r6
+    pop r5
+    jeq r0, 0, .cell_exec
+
+    ; Shape matched!
+    push r6
+    mov r0, r6
+    set r1, 0
+    call apply_shape
+    pop r6
+    ld r0, [r6 + WIN_USED]
+    add s4, r0
+    jmp .cell_org
+
+.cell_exec:
+    mov r0, r5                              ; Node* n
+    set r1, 0                               ; caps = 0
+    ld r2, [ctx + CTX_POS]                  ; d = pos
+    lea r3, str_empty                       ; path = ""
+    set r4, 0                               ; depth = 0
+    call exec_node
+    add s4, 1
+
+.cell_org:
+    ld r0, [ctx + CTX_HAS_ORG]
+    jeq r0, 0, .cell_loop
+    ld r0, [ctx + CTX_ORG]
+    st [ctx + CTX_POS], r0
+    jmp .cell_loop
+
+.reg_rule:
+    ; Register rule under its head symbol (newest first for this round)
+    ld r1, [r5 + NODE_PTR]                  ; Rule* r
+    ld r2, [r1 + RULE_PAT]                  ; Pat* pat
+    ld r2, [r2 + PAT_TOK + TOK_V]           ; Sym* head
+    ld r3, [ctx + CTX_ROUND]
+    ld r4, [r2 + SYM_RROUND]
+    set r0, 0
+    jne r4, r3, .rr_first
+    ld r0, [r2 + SYM_RULES]
+.rr_first:
+    st [r1 + RULE_OLDER], r0
+    st [r2 + SYM_RULES], r1
+    st [r2 + SYM_RROUND], r3
+    add s4, 1
+    jmp .cell_loop
+
+.reg_shape:
+    ; Register shape (newest first, linked behind overlay shapes)
+    ld r1, [r5 + NODE_PTR]                  ; Shape* sh
+    ld r0, [ctx + CTX_SHAPES]
+    st [r1 + SH_OLDER], r0
+    st [ctx + CTX_SHAPES], r1
+    ld r2, [ctx + CTX_LASTOVER]
+    jeq r2, 0, .rs_next
+    st [r2 + SH_OLDER], r1
+.rs_next:
+    add s4, 1
+    jmp .cell_loop
+
+; ---- End-of-round convergence checks ----
+.round_end:
+    ; Check ndecreed != last_ndecreed
+    ld r0, [ctx + CTX_NDECREED]
+    ld r1, [ctx + CTX_LAST_NDEC]
+    st [ctx + CTX_LAST_NDEC], r0
+    jeq r0, r1, .chk_gmem
+    set r0, 1
+    st [ctx + CTX_CHANGED], r0
+
+.chk_gmem:
+    ; Check every ghost memory cell against its previous round end value
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    call arena_wipe
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, VAL_SIZE
+    call arena_alloc
+    mov r6, r0                              ; temp zero Val* (for unset cells)
+
+    set s4, 0                               ; bucket i = 0..GTAB_N-1
+.gm_bucket:
+    jae s4, GTAB_N, .chk_syms
+    mov r0, s4
+    shl r0, 3
+    ld r1, [ctx + CTX_GTAB]
+    add r0, r1
+    ld r5, [r0 + 0]                         ; GCell* g
+.gm_list:
+    jeq r5, 0, .gm_next_b
+    ld r0, [r5 + GC_ROUND]
+    ld r1, [ctx + CTX_ROUND]
+    mov r2, r6                              ; default = UNK
+    jne r0, r1, .gm_cmp
+    mov r2, r5
+    add r2, GC_VAL
+.gm_cmp:
+    push r2
+    push r5
+    push r6
+    mov r0, r2
+    mov r1, r5
+    add r1, GC_LAST
+    call val_same
+    pop r6
+    pop r5
+    pop r2
+    jne r0, 0, .gm_upd
+    set r0, 1
+    st [ctx + CTX_CHANGED], r0
+.gm_upd:
+    push r5
+    push r6
+    mov r0, r5
+    add r0, GC_LAST
+    mov r1, r2
+    call val_copy
+    pop r6
+    pop r5
+    ld r5, [r5 + GC_NEXT]
+    jmp .gm_list
+.gm_next_b:
+    add s4, 1
+    jmp .gm_bucket
+
+.chk_syms:
+    ; Check every symbol's decree and ghost register value
+    set s4, 0                               ; bucket i = 0..SYMTAB_N-1
+.sym_bucket:
+    jae s4, SYMTAB_N, .chk_done
+    mov r0, s4
+    shl r0, 3
+    ld r1, [ctx + CTX_SYMTAB]
+    add r0, r1
+    ld r5, [r0 + 0]                         ; Sym* s
+.sym_list:
+    jeq r5, 0, .sym_next_b
+    ld r0, [r5 + SYM_ROUND]
+    ld r1, [ctx + CTX_ROUND]
+    jne r0, r1, .sym_chk_ghost
+    ; Decreed this round: compare SYM_VAL vs SYM_OLD
+    push r5
+    push r6
+    mov r0, r5
+    add r0, SYM_VAL
+    mov r1, r5
+    add r1, SYM_OLD
+    call val_same
+    pop r6
+    pop r5
+    jne r0, 0, .sym_next
+    set r0, 1
+    st [ctx + CTX_CHANGED], r0
+    jmp .sym_next
+.sym_chk_ghost:
+    ld r0, [r5 + SYM_GHOST]
+    jeq r0, 0, .sym_next
+    ; Ghost register: compare current greg(s) vs SYM_GLAST
+    mov r2, r6                              ; default = UNK
+    ld r0, [r5 + SYM_GROUND]
+    ld r1, [ctx + CTX_ROUND]
+    jne r0, r1, .sg_cmp
+    ld r0, [r5 + SYM_GFLOW]
+    ld r1, [ctx + CTX_FLOW]
+    jne r0, r1, .sg_cmp
+    mov r2, r5
+    add r2, SYM_GVAL
+.sg_cmp:
+    push r2
+    push r5
+    push r6
+    mov r0, r2
+    mov r1, r5
+    add r1, SYM_GLAST
+    call val_same
+    pop r6
+    pop r5
+    pop r2
+    jne r0, 0, .sg_upd
+    set r0, 1
+    st [ctx + CTX_CHANGED], r0
+.sg_upd:
+    push r5
+    push r6
+    mov r0, r5
+    add r0, SYM_GLAST
+    mov r1, r2
+    call val_copy
+    pop r6
+    pop r5
+.sym_next:
+    ld r5, [r5 + SYM_NEXT]
+    jmp .sym_list
+.sym_next_b:
+    add s4, 1
+    jmp .sym_bucket
+
+.chk_done:
+    ld r0, [ctx + CTX_CHANGED]
+    jeq r0, 0, .settled
+    ld r0, [ctx + CTX_MOVED]
+    jeq r0, 0, .inc_quiet
+    set s3, 0
+    jmp .round_loop
+.inc_quiet:
+    add s3, 1
+    jle s3, 64, .round_loop
+    set r0, 0
+    set r1, 0
+    lea r2, str_counterfeit
+    call die_msg
+
+.settled:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- String constants ----
+
+str_counterfeit:
+    emit 1, "counterfeit: these decrees never settle", 0
+align 4

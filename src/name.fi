@@ -1,0 +1,369 @@
+; name.fi – Decrees, rounds, ghost registers/memory, and round diagnostics (PLAN M1 step 4).
+;
+; Layer: portable Lira (names only r0..r6, s0..s4, ctx).
+; Depends on: `dev.fi`, `state.fi`, `mem.fi`, `lex.fi`.
+;
+; Calling convention:
+;   All public functions preserve s0..s4 and clobber only r0..r6.
+;
+; Public functions:
+;   name_init()                               – allocate ghost memory table and empty scope symbol
+;   err_begin() / err_cstr(r0) / err_i64(r0) / err_nl() / err_msg(r0)
+;   val_same(a=r0, b=r1) -> r0 (1 if equal)
+;   val_copy(dst=r0, src=r1) / val_zero(dst=r0)
+;   decree(sym=r0, v=r1, k=r2, cls=r3)
+;   gcell_of(sym=r0, idx=r1) -> r0 (GCell*)
+;   greg_read(sym=r0, out_val=r1)
+;   gmem_read(sym=r0, idx=r1, out_val=r2)
+;   name_read(sym=r0, out_val=r1)
+
+; ---- Init ----
+
+; name_init() – allocate 4096-bucket ghost memory table and intern "". Preserves s0..s4.
+name_init:
+    begin
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, GTAB_N
+    shl r1, 3
+    call arena_alloc
+    st [ctx + CTX_GTAB], r0
+    lea r0, str_empty
+    set r1, 0
+    call sym_intern
+    st [ctx + CTX_EMPTY_SYM], r0
+    return
+
+; ---- Round-buffered diagnostics (SPEC §6) ----
+
+; err_cstr(s=r0) – append NUL-terminated string to CTX_ERRS. Preserves s0..s4.
+err_cstr:
+    begin
+    push s0
+    mov s0, r0
+    call cstr_len
+    mov r2, r0
+    mov r1, s0
+    mov r0, ctx
+    add r0, CTX_ERRS
+    call buf_put
+    pop s0
+    return
+
+; err_i64(v=r0) – append signed decimal integer to CTX_ERRS. Preserves s0..s4.
+err_i64:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    jge s0, 0, .pos
+    mov r0, ctx
+    add r0, CTX_ERRS
+    set r1, '-'
+    call buf_put1
+    set r0, 0
+    sub r0, s0
+    mov s0, r0
+.pos:
+    mov s1, ctx
+    add s1, 160
+    add s1, 31
+    set r1, 0
+    st1 [s1 + 0], r1
+    jne s0, 0, .loop
+    sub s1, 1
+    set r1, '0'
+    st1 [s1 + 0], r1
+    jmp .emit
+.loop:
+    jeq s0, 0, .emit
+    mov r0, s0
+    set r1, 10
+    rem r0, r1
+    div s0, r1
+    add r0, '0'
+    sub s1, 1
+    st1 [s1 + 0], r0
+    jmp .loop
+.emit:
+    mov r0, s1
+    call err_cstr
+    pop s1
+    pop s0
+    return
+
+; err_begin() – append "file:line: " for current top-level cell to CTX_ERRS. Preserves s0..s4.
+err_begin:
+    begin
+    ld r0, [ctx + CTX_AT_FILE]
+    jeq r0, 0, .done
+    call err_cstr
+    lea r0, str_colon
+    call err_cstr
+    ld r0, [ctx + CTX_AT_LINE]
+    call err_i64
+    lea r0, str_colon_sp
+    call err_cstr
+.done:
+    return
+
+; err_nl() – append '\n' to CTX_ERRS. Preserves s0..s4.
+err_nl:
+    begin
+    mov r0, ctx
+    add r0, CTX_ERRS
+    set r1, 10
+    call buf_put1
+    return
+
+; err_msg(msg=r0) – record "file:line: msg\n" in CTX_ERRS. Preserves s0..s4.
+err_msg:
+    begin
+    push s0
+    mov s0, r0
+    call err_begin
+    mov r0, s0
+    call err_cstr
+    call err_nl
+    pop s0
+    return
+
+; ---- Val helpers ----
+
+; val_zero(dst=r0) – zero 40-byte Val struct. Preserves s0..s4.
+val_zero:
+    begin
+    set r1, 0
+    st [r0 + VAL_ST], r1
+    st [r0 + VAL_K], r1
+    st [r0 + VAL_V], r1
+    st [r0 + VAL_B], r1
+    st [r0 + VAL_CLS], r1
+    return
+
+; val_copy(dst=r0, src=r1) – copy 40-byte Val struct. Preserves s0..s4.
+val_copy:
+    begin
+    ld r2, [r1 + VAL_ST]
+    st [r0 + VAL_ST], r2
+    ld r2, [r1 + VAL_K]
+    st [r0 + VAL_K], r2
+    ld r2, [r1 + VAL_V]
+    st [r0 + VAL_V], r2
+    ld r2, [r1 + VAL_B]
+    st [r0 + VAL_B], r2
+    ld r2, [r1 + VAL_CLS]
+    st [r0 + VAL_CLS], r2
+    return
+
+; val_same(a=r0, b=r1) -> r0 (1 if identical, 0 otherwise). Preserves s0..s4.
+val_same:
+    begin
+    ld r2, [r0 + VAL_ST]
+    ld r3, [r1 + VAL_ST]
+    jne r2, r3, .no
+    ld r3, [r0 + VAL_K]
+    ld r4, [r1 + VAL_K]
+    jne r3, r4, .no
+    ld r3, [r0 + VAL_V]
+    ld r4, [r1 + VAL_V]
+    jne r3, r4, .no
+    ld r3, [r0 + VAL_CLS]
+    ld r4, [r1 + VAL_CLS]
+    jne r3, r4, .no
+    jne r2, VAL_BYTES, .yes
+    ld r4, [r0 + VAL_B]
+    ld r5, [r1 + VAL_B]
+    jeq r4, r5, .yes
+    mov r2, r3                              ; len = VAL_V
+    mov r0, r4
+    mov r1, r5
+    call mem_eq
+    return
+.yes:
+    set r0, 1
+    return
+.no:
+    set r0, 0
+    return
+
+; ---- Decrees & lookups ----
+
+; decree(sym=r0, v=r1, k=r2, cls=r3) – decree sym = (v, k, cls) in current round. Preserves s0..s4.
+decree:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0                              ; s0 = Sym*
+    mov s1, r1                              ; s1 = v
+    mov s2, r2                              ; s2 = k
+    mov s3, r3                              ; s3 = cls
+
+    ld r4, [ctx + CTX_ROUND]
+    ld r5, [s0 + SYM_ROUND]
+    jne r5, r4, .fresh
+
+    ; Decreed twice in same round: record error, later value stands (SPEC §3)
+    call err_begin
+    ld r0, [s0 + SYM_NAME]
+    call err_cstr
+    lea r0, str_dec_twice
+    call err_cstr
+    call err_nl
+    jmp .store
+
+.fresh:
+    ; Save previous round's value into SYM_OLD if from round - 1, else zero SYM_OLD
+    sub r4, 1
+    jne r5, r4, .clear_old
+    mov r0, s0
+    add r0, SYM_OLD
+    mov r1, s0
+    add r1, SYM_VAL
+    call val_copy
+    jmp .bump
+.clear_old:
+    mov r0, s0
+    add r0, SYM_OLD
+    call val_zero
+.bump:
+    ld r4, [ctx + CTX_ROUND]
+    st [s0 + SYM_ROUND], r4
+    ld r4, [ctx + CTX_NDECREED]
+    add r4, 1
+    st [ctx + CTX_NDECREED], r4
+
+.store:
+    set r4, VAL_INT
+    st [s0 + SYM_VAL + VAL_ST], r4
+    st [s0 + SYM_VAL + VAL_K], s2
+    st [s0 + SYM_VAL + VAL_V], s1
+    set r4, 0
+    st [s0 + SYM_VAL + VAL_B], r4
+    st [s0 + SYM_VAL + VAL_CLS], s3
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; gcell_of(sym=r0, idx=r1) -> r0 (GCell*). Preserves s0..s4.
+gcell_of:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r0                              ; Sym*
+    mov s1, r1                              ; idx
+    ; bucket = (sym->hash ^ (idx * 1099511628211)) & GTAB_MASK
+    set r2, 0x100000001b3
+    mov r3, s1
+    mul r3, r2
+    ld r4, [s0 + SYM_HASH]
+    xor r3, r4
+    and r3, GTAB_MASK
+    shl r3, 3
+    ld s2, [ctx + CTX_GTAB]
+    add s2, r3                              ; s2 = &gtab[bucket]
+    ld r4, [s2 + 0]                         ; GCell* g
+.loop:
+    jeq r4, 0, .create
+    ld r0, [r4 + GC_SYM]
+    jne r0, s0, .next
+    ld r0, [r4 + GC_IDX]
+    jeq r0, s1, .found
+.next:
+    ld r4, [r4 + GC_NEXT]
+    jmp .loop
+.create:
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, GC_SIZE
+    call arena_alloc
+    mov r4, r0
+    st [r4 + GC_SYM], s0
+    st [r4 + GC_IDX], s1
+    ld r0, [s2 + 0]
+    st [r4 + GC_NEXT], r0
+    st [s2 + 0], r4
+.found:
+    mov r0, r4
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; greg_read(sym=r0, out_val=r1) – read ghost register if valid in current round & flow. Preserves s0..s4.
+greg_read:
+    begin
+    ld r2, [r0 + SYM_GROUND]
+    ld r3, [ctx + CTX_ROUND]
+    jne r2, r3, .unk
+    ld r2, [r0 + SYM_GFLOW]
+    ld r3, [ctx + CTX_FLOW]
+    jne r2, r3, .unk
+    mov r2, r0
+    add r2, SYM_GVAL
+    mov r0, r1
+    mov r1, r2
+    call val_copy
+    return
+.unk:
+    mov r0, r1
+    call val_zero
+    return
+
+; gmem_read(sym=r0, idx=r1, out_val=r2) – read ghost memory cell if valid this round. Preserves s0..s4.
+gmem_read:
+    begin
+    push s0
+    mov s0, r2
+    call gcell_of                           ; r0 = GCell*
+    ld r2, [r0 + GC_ROUND]
+    ld r3, [ctx + CTX_ROUND]
+    jne r2, r3, .unk
+    mov r1, r0
+    add r1, GC_VAL
+    mov r0, s0
+    call val_copy
+    pop s0
+    return
+.unk:
+    mov r0, s0
+    call val_zero
+    pop s0
+    return
+
+; name_read(sym=r0, out_val=r1) – read regular symbol or ghost register. Preserves s0..s4.
+name_read:
+    begin
+    ld r2, [r0 + SYM_GHOST]
+    jne r2, 0, .is_ghost
+    ld r2, [r0 + SYM_ROUND]
+    jeq r2, 0, .unk
+    ld r3, [ctx + CTX_ROUND]
+    sub r3, 1
+    jlt r2, r3, .unk
+    mov r2, r0
+    add r2, SYM_VAL
+    mov r0, r1
+    mov r1, r2
+    call val_copy
+    return
+.is_ghost:
+    call greg_read
+    return
+.unk:
+    mov r0, r1
+    call val_zero
+    return
+
+; ---- String constants ----
+
+str_empty:
+    emit 1, 0
+str_dec_twice:
+    emit 1, " decreed twice", 0
+align 4
