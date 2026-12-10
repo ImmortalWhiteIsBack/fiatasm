@@ -39,6 +39,8 @@ main:
     begin
     call lex_init
     call name_init
+    lea r0, load_unit
+    st [ctx + CTX_LOAD_UNIT], r0
 
     ; Count total CLI arguments (argc) via DEV_ARG
     set s0, 0                               ; s0 = argc
@@ -215,6 +217,286 @@ main:
     lea r2, str_cant_write
     call die_msg
 
+; ---- Isolated unit loader (`use "path" as P`, SPEC §10.2) ----
+; load_unit(sub_path=r0, prefix_sym=r1, depth=r2, caller_file=r3, caller_line=r4).
+; Preserves s0..s4 and ctx.
+load_unit:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; s0 = sub_path
+    mov s1, r1                              ; s1 = prefix_sym (in parent ctx)
+    mov s2, r2                              ; s2 = depth
+    push r3                                 ; [sp+8] = caller_file
+    push r4                                 ; [sp+0] = caller_line
+
+    jle s2, 64, .lu_depth_ok
+    pop r1                                  ; caller_line
+    pop r0                                  ; caller_file
+    lea r2, str_use_cycle
+    call die_msg
+
+.lu_depth_ok:
+    ; Allocate a fresh 4096-byte zeroed sub_ctx via DEV_MEM
+    set r0, 4096
+    dev DEV_MEM
+    jlt r0, 0, .lu_oom
+    mov s3, r0                              ; s3 = sub_ctx
+
+    ; Copy 16-slot fiat_dev table (128 bytes) and CTX_SP (256) to sub_ctx; disable DEV_TRACE in sub_ctx
+    mov r0, s3
+    mov r1, ctx
+    set r2, 128
+    call mem_copy
+    set r0, 0
+    st [s3 + 8*DEV_TRACE], r0
+    ld r0, [ctx + 256]
+    st [s3 + 256], r0
+
+    ; Save parent ctx and switch to sub_ctx
+    mov s4, ctx                             ; s4 = parent_ctx
+    mov ctx, s3                             ; ctx = sub_ctx
+    call lex_init
+    call name_init
+    lea r0, load_unit
+    st [ctx + CTX_LOAD_UNIT], r0
+
+    ; Allocate sub_top Nodes Buf on sub_ctx's permanent arena
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, BUF_SIZE
+    call arena_alloc
+    push r0                                 ; save sub_top
+
+    ; Load, parse, and settle sub-unit
+    mov r0, s0
+    mov r1, s2
+    call load_file
+    pop r0                                  ; sub_top
+    push r0
+    set r1, 0
+    set r2, 0
+    call parse_blocks
+    pop r0                                  ; sub_top
+    call settle
+
+    ; If sub-unit had errors, print them and exit 1
+    ld r2, [ctx + CTX_ERRS + BUF_LEN]
+    jeq r2, 0, .lu_ok
+    lea r0, str_fiat_pfx
+    call write_cstr_err
+    set r0, 2
+    ld r1, [ctx + CTX_ERRS + BUF_DATA]
+    ld r2, [ctx + CTX_ERRS + BUF_LEN]
+    dev DEV_WRITE
+    set r0, 1
+    dev DEV_EXIT
+
+.lu_ok:
+    ; Copy sub_out bytes into parent_ctx permanent arena and bind to prefix_sym (s1)
+    ld r2, [ctx + CTX_OUT + BUF_DATA]
+    ld r3, [ctx + CTX_OUT + BUF_LEN]
+    push r2                                 ; sub_out data
+    push r3                                 ; sub_out len
+    mov ctx, s4                             ; switch back to parent_ctx!
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    mov r1, r3
+    add r1, 1
+    call arena_alloc
+    pop r3                                  ; sub_out len
+    pop r2                                  ; sub_out data
+    push r0                                 ; dst
+    push r3                                 ; len
+    mov r1, r2
+    mov r2, r3
+    call mem_copy
+    pop r3
+    pop r0
+    st [s1 + SYM_UNIT], r0
+    st [s1 + SYM_UNITN], r3
+    set r0, 1
+    st [s1 + SYM_HASUNIT], r0
+
+    ; Iterate sub_ctx's SYMTAB (s3) and inject `let P.<name> [: <cls>] = <val>` into parent CTX_LINES
+    pop r0                                  ; caller_line
+    pop r1                                  ; caller_file
+    push r1                                 ; keep caller_file
+    push r0                                 ; keep caller_line
+    ld r6, [s3 + CTX_ROUND]                 ; sub_round
+    push r6
+    ld s0, [s3 + CTX_SYMTAB]                ; s0 = sub symtab
+    set s2, 0                               ; s2 = bucket index 0..SYMTAB_N-1
+.lu_bkt:
+    jae s2, SYMTAB_N, .lu_done
+    mov r0, s2
+    shl r0, 3
+    add r0, s0
+    ld s4, [r0 + 0]                         ; s4 = sub Sym*
+.lu_sym:
+    jeq s4, 0, .lu_nbkt
+    pop r6
+    push r6
+    ld r0, [s4 + SYM_ROUND]
+    jne r0, r6, .lu_nsym
+    ld r0, [s4 + SYM_VAL + VAL_ST]
+    jne r0, VAL_INT, .lu_nsym
+    ld r0, [s4 + SYM_VAL + VAL_K]
+    jne r0, 0, .lu_nsym
+    ; Skip empty, '^', '~', or names containing '.'
+    ld r1, [s4 + SYM_NAME]
+    ld r2, [s4 + SYM_LEN]
+    jeq r2, 0, .lu_nsym
+    ld1 r0, [r1 + 0]
+    jeq r0, '^', .lu_nsym
+    jeq r0, '~', .lu_nsym
+    set r3, 0
+.lu_chkdot:
+    jae r3, r2, .lu_export
+    mov r4, r1
+    add r4, r3
+    ld1 r0, [r4 + 0]
+    jeq r0, '.', .lu_nsym
+    add r3, 1
+    jmp .lu_chkdot
+
+.lu_export:
+    ; Build qualified name "P.<name>" in parent arena and intern in parent ctx
+    ld r1, [s1 + SYM_LEN]
+    ld r2, [s4 + SYM_LEN]
+    add r1, r2
+    add r1, 2                               ; '.' + NUL
+    push r1
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    call arena_alloc
+    mov r5, r0                              ; qname buf
+    pop r1
+    push r5
+    mov r0, r5
+    ld r1, [s1 + SYM_NAME]
+    ld r2, [s1 + SYM_LEN]
+    call mem_copy
+    pop r5
+    push r5
+    ld r0, [s1 + SYM_LEN]
+    add r0, r5
+    set r1, '.'
+    st1 [r0 + 0], r1
+    add r0, 1
+    ld r1, [s4 + SYM_NAME]
+    ld r2, [s4 + SYM_LEN]
+    call mem_copy
+    pop r0                                  ; qname ptr
+    ld r1, [s1 + SYM_LEN]
+    ld r2, [s4 + SYM_LEN]
+    add r1, r2
+    add r1, 1                               ; qname len
+    call sym_intern
+    push r0                                 ; qs (parent Sym*)
+
+    ; Intern class sym in parent ctx if present
+    set r6, 0
+    ld r0, [s4 + SYM_VAL + VAL_CLS]
+    jeq r0, 0, .lu_no_cls
+    ld r1, [r0 + SYM_LEN]
+    ld r0, [r0 + SYM_NAME]
+    call sym_intern
+    mov r6, r0                              ; parent cls Sym*
+.lu_no_cls:
+    push r6                                 ; save cls Sym*
+
+    ; Allocate Tok[6] (if cls) or Tok[4] (no cls)
+    set r1, 4
+    jeq r6, 0, .lu_nt_ok
+    set r1, 6
+.lu_nt_ok:
+    push r1                                 ; save nt
+    mul r1, TOK_SIZE
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    call arena_alloc
+    mov r5, r0                              ; Tok* ts
+    pop r2                                  ; nt
+    pop r6                                  ; cls Sym*
+    pop r3                                  ; qs Sym*
+
+    ; Fill tokens: let qs [: cls] = val
+    set r0, TOK_ID_K
+    st [r5 + TOK_K], r0
+    ld r0, [ctx + CTX_KW_LET]
+    st [r5 + TOK_V], r0
+
+    set r0, TOK_ID_K
+    st [r5 + TOK_SIZE + TOK_K], r0
+    st [r5 + TOK_SIZE + TOK_V], r3
+
+    mov r4, r5
+    add r4, 2*TOK_SIZE
+    jeq r6, 0, .lu_eq_tok
+    set r0, TOK_OP_K
+    st [r4 + TOK_K], r0
+    ld r0, [ctx + CTX_OP_COLON]
+    st [r4 + TOK_V], r0
+    add r4, TOK_SIZE
+    set r0, TOK_ID_K
+    st [r4 + TOK_K], r0
+    st [r4 + TOK_V], r6
+    add r4, TOK_SIZE
+.lu_eq_tok:
+    set r0, TOK_OP_K
+    st [r4 + TOK_K], r0
+    ld r0, [ctx + CTX_OP_EQ]
+    st [r4 + TOK_V], r0
+    add r4, TOK_SIZE
+    set r0, TOK_NUM_K
+    st [r4 + TOK_K], r0
+    ld r0, [s4 + SYM_VAL + VAL_V]
+    st [r4 + TOK_V], r0
+
+    ; Append Line{ts, nt, caller_file, caller_line} to parent CTX_LINES
+    pop r6                                  ; sub_round
+    pop r3                                  ; caller_line
+    pop r4                                  ; caller_file
+    push r4
+    push r3
+    push r6
+    st [ctx + 192 + LINE_TOKS], r5
+    st [ctx + 192 + LINE_N], r2
+    st [ctx + 192 + LINE_FILE], r4
+    st [ctx + 192 + LINE_NUM], r3
+    mov r0, ctx
+    add r0, CTX_LINES
+    mov r1, ctx
+    add r1, 192
+    set r2, LINE_SIZE
+    call buf_put
+
+.lu_nsym:
+    ld s4, [s4 + SYM_NEXT]
+    jmp .lu_sym
+.lu_nbkt:
+    add s2, 1
+    jmp .lu_bkt
+
+.lu_done:
+    pop r6                                  ; sub_round
+    pop r0                                  ; caller_line
+    pop r1                                  ; caller_file
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+.lu_oom:
+    set r0, 1
+    dev DEV_EXIT
+
 ; ---- String constants ----
 
 str_opt_with:
@@ -225,4 +507,6 @@ str_over_only:
     emit 1, "an overlay holds only rules", 0
 str_cant_write:
     emit 1, "cannot write output", 0
+str_use_cycle:
+    emit 1, "use cycle", 0
 align 4

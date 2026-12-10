@@ -787,4 +787,31 @@ emit 1, len(file(123))
 === file-missing
 emit 1, len(file("no_such_file_xyz"))
 --- ! no_such_file_xyz
+=== use-isolated-units
+use "u1.fi" as U1
+use "u2.fi" as U2
+rule tag x:reg => emit 1, 0xF0 | x
+emit 1, U1.VAL, U2.VAL, len(bytes(U1)), len(bytes(U2))
+emit 1, bytes(U1), bytes(U2)
+tag U1.R
+<<< u1.fi
+let VAL = 0x11
+let R : reg = 3
+rule helper => emit 1, 0xAA, 0xBB
+L:
+    helper
+<<< u2.fi
+let VAL = 0x22
+rule helper => emit 1, 0xCC
+L:
+    helper
+---
+11 22 02 01 aa bb cc f3
+=== use-bad-syntax
+use "u1.fi"
+--- ! use
+=== use-unknown-bytes
+emit 1, len(bytes(nope))
+--- ! unknown
+
 

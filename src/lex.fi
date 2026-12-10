@@ -123,6 +123,9 @@ lex_init:
     kw.set CTX_KW_GHOST,  str_kw_ghost
     kw.set CTX_KW_NEXT,   str_kw_next
     kw.set CTX_KW_INC,    str_kw_include
+    kw.set CTX_KW_USE,    str_kw_use
+    kw.set CTX_KW_AS,     str_kw_as
+    kw.set CTX_KW_BYTES,  str_kw_bytes
     kw.set CTX_KW_KNOWN,  str_kw_known
     kw.set CTX_KW_HAS,    str_kw_has
     kw.set CTX_KW_LAST,   str_kw_last
@@ -671,17 +674,40 @@ load_file:
     call die_msg
 
 .not_at:
-    ; Check include: first token is ID 'include'
+    ; Check `include "path"` or `use "path" as P`
     ld r0, [r5 + TOK_K]
     jne r0, TOK_ID_K, .append_line
     ld r0, [r5 + TOK_V]
     ld r1, [ctx + CTX_KW_INC]
+    jeq r0, r1, .do_inc
+    ld r1, [ctx + CTX_KW_USE]
     jne r0, r1, .append_line
+    ld r1, [ctx + CTX_LOAD_UNIT]
+    jeq r1, 0, .append_line
+    jlt r6, 2, .append_line
+    ld r0, [r5 + TOK_SIZE + TOK_K]
+    jne r0, TOK_STR_K, .append_line
+    jne r6, 4, .bad_use
+    ld r0, [r5 + 2*TOK_SIZE + TOK_K]
+    jne r0, TOK_ID_K, .bad_use
+    ld r0, [r5 + 2*TOK_SIZE + TOK_V]
+    ld r1, [ctx + CTX_KW_AS]
+    jne r0, r1, .bad_use
+    ld r0, [r5 + 3*TOK_SIZE + TOK_K]
+    jne r0, TOK_ID_K, .bad_use
+    ld r0, [r5 + 3*TOK_SIZE + TOK_V]        ; prefix Sym*
+    push r0
+    jmp .build_path
+
+.do_inc:
     jne r6, 2, .bad_inc
     ld r0, [r5 + TOK_SIZE + TOK_K]
     jne r0, TOK_STR_K, .bad_inc
+    set r0, 0                               ; prefix = 0 -> plain include
+    push r0
 
-    ; Build relative or absolute include path in permanent arena
+.build_path:
+    ; Build relative or absolute path in permanent arena (stack top = prefix Sym* or 0)
     ld r2, [r5 + TOK_SIZE + TOK_V]          ; inc_str ptr
     ld r3, [r5 + TOK_SIZE + TOK_N]          ; inc_str len
     push r2
@@ -733,10 +759,26 @@ load_file:
     mov r2, r3
     call mem_copy                           ; copy inc_str
     pop r0                                  ; r0 = new path (already NUL-terminated by arena_alloc)
+    pop r1                                  ; r1 = prefix Sym* (or 0 for include)
+    jne r1, 0, .call_use
     mov r1, s1
     add r1, 1
     call load_file
     jmp .line_loop
+.call_use:
+    mov r2, s1
+    add r2, 1                               ; depth + 1
+    mov r3, s0                              ; caller file
+    mov r4, s4                              ; caller line
+    ld r5, [ctx + CTX_LOAD_UNIT]
+    callr r5
+    jmp .line_loop
+
+.bad_use:
+    mov r0, s0
+    mov r1, s4
+    lea r2, str_bad_use
+    call die_msg
 
 .bad_inc:
     mov r0, s0
@@ -800,6 +842,12 @@ str_kw_next:
     emit 1, "next", 0
 str_kw_include:
     emit 1, "include", 0
+str_kw_use:
+    emit 1, "use", 0
+str_kw_as:
+    emit 1, "as", 0
+str_kw_bytes:
+    emit 1, "bytes", 0
 str_kw_known:
     emit 1, "known", 0
 str_kw_has:
@@ -856,4 +904,6 @@ str_bad_at:
     emit 1, "an annotation is @word ...", 0
 str_bad_inc:
     emit 1, "include ", 34, "path", 34, 0
+str_bad_use:
+    emit 1, "use ", 34, "path", 34, " as P", 0
 align 4

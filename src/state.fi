@@ -71,7 +71,10 @@ let SYM_FLOOR  = 248                        ; ratchet floor (when symbol names a
 let SYM_FILE   = 256                        ; cached file("path") data pointer
 let SYM_FILEN  = 264                        ; cached file("path") byte length
 let SYM_LOADED = 272                        ; 1 if file() already attempted
-let SYM_SIZE   = 288
+let SYM_UNIT   = 280                        ; unit bytes(P) data pointer (SPEC §10.2)
+let SYM_UNITN  = 288                        ; unit bytes(P) byte length
+let SYM_HASUNIT = 296                       ; 1 if P was bound by `use ... as P`
+let SYM_SIZE   = 320
 
 let SYMTAB_N    = 16384                     ; 2^14 buckets (128 KiB)
 let SYMTAB_MASK = 16383
@@ -254,6 +257,10 @@ let CTX_AT_LINE    = 0x4B0                  ; int64 current cell line
 let CTX_ARG_BASE   = 0x4B8                  ; DEV_ARG index of arg(0)
 let CTX_ARG_COUNT  = 0x4C0                  ; number of extra CLI args
 let CTX_TRACE_BUF  = 0x4C8                  ; 40-byte scratch for DEV_TRACE binary records
+let CTX_LOAD_UNIT  = 0x4F0                  ; optional fn ptr: load_unit(path, prefix, depth, file, line)
+let CTX_KW_USE     = 0x4F8                  ; interned "use"
+let CTX_KW_AS      = 0x500                  ; interned "as"
+let CTX_KW_BYTES   = 0x508                  ; interned "bytes"
 
 ; ---- DEV_TRACE compact binary record tags (SPEC §8, M6) ----
 let TRACE_ROUND    = 1                      ; [tag, round_num, n_cells]            (24 bytes)

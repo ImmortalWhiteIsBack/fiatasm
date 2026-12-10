@@ -289,7 +289,7 @@ Rounds always restart from nothing; only cell executions are reused. So history 
 
     use "path" as P
 
-A unit is a world of its own with its own settle loop. Its exports are its k = 0 names as `P.name`, its rules (each rule keeps resolving heads and names in its home unit), and its image as the string `bytes(P)`. Uses form an acyclic graph. The **export hash** covers names, rules and, only if some user reads it, bytes. A user is stale only if an export hash it read has changed: early cutoff across units.
+A unit is a world of its own with its own settle loop (**implemented in `seed/fiat0.c` and self-hosted `src/`**, with `k = 0` name exports as `P.name` preserving classes and assembled image as `bytes(P)`). Uses form an acyclic graph; `use` is recognized as a unit directive only when followed by a string literal so user rules named `use` remain valid. The **export hash** covers names, rules and, only if some user reads it, bytes. A user is stale only if an export hash it read has changed: early cutoff across units.
 
 The first payoff is that `x64.fi` is read once per process, not once per build.
 

@@ -124,6 +124,7 @@ struct Sym {
   int ghost; Val gval, glast; int ground, gflow;
   int floor;
   char *file; i64 filen; int loaded;
+  char *unit_d; i64 unit_n; int has_unit;
 };
 static Sym *tab[1 << 14];
 static Sym *intern(const char *s, int n) {
@@ -170,7 +171,7 @@ static void die(Where w, const char *m) {
   exit(1);
 }
 
-static Sym *k_end, *k_else, *k_if, *k_rule, *k_let, *k_emit, *k_fill, *k_org, *k_assert, *k_ghost, *k_next, *k_include, *k_known, *k_has, *k_last, *k_fits, *k_len, *k_file, *k_arg,
+static Sym *k_end, *k_else, *k_if, *k_rule, *k_let, *k_emit, *k_fill, *k_org, *k_assert, *k_ghost, *k_next, *k_include, *k_use, *k_as, *k_bytes, *k_known, *k_has, *k_last, *k_fits, *k_len, *k_file, *k_arg,
   *o_arrow, *o_bar, *o_colon, *o_comma, *o_lb, *o_rb, *o_lp, *o_rp, *o_dollar, *o_eq, *o_q, *o_at, *o_minus, *o_tilde, *o_bang;
 static int is(Tok t, int k, Sym *s) { return t.k == k && t.u.s == s; }
 static int sameT(Tok *a, int n, Tok *b, int m) {
@@ -264,6 +265,7 @@ static Note *parse_note(Span t) {
   }
   return nt;
 }
+static void load_unit(const char *path, Sym *prefix, Where w, int depth);
 static void load(const char *path, int depth) {
   i64 n; char *d = slurp(path, &n);
   if (!d) { char m[600]; snprintf(m, sizeof m, "cannot read %s", path); die((Where){0, 0}, m); return; }
@@ -283,6 +285,13 @@ static void load(const char *path, int depth) {
       if (t.n != 2 || t.t[1].k != STR) { die(w, "include \"path\""); return; }
       char p[1024]; const char *sl = strrchr(path, '/'); int dl = t.t[1].u.b[0] == '/' || !sl ? 0 : (int)(sl - path + 1);
       snprintf(p, sizeof p, "%.*s%.*s", dl, path, t.t[1].n, t.t[1].u.b); load(p, depth + 1); continue;
+    }
+    if (is(t.t[0], ID, k_use) && t.n >= 2 && t.t[1].k == STR) {
+      held = 0; held_tail = &held;
+      if (t.n != 4 || !is(t.t[2], ID, k_as) || t.t[3].k != ID) { die(w, "use \"path\" as P"); return; }
+      char p[1024]; const char *sl = strrchr(path, '/'); int dl = t.t[1].u.b[0] == '/' || !sl ? 0 : (int)(sl - path + 1);
+      snprintf(p, sizeof p, "%.*s%.*s", dl, path, t.t[1].n, t.t[1].u.b);
+      load_unit(p, t.t[3].u.s, w, depth + 1); continue;
     }
     if (nL == capL) L = realloc(L, sizeof *L * (size_t)(capL = capL * 2 + 256));
     L[nL++] = (Line){t, w, held}; held = 0; held_tail = &held;
@@ -703,6 +712,12 @@ static Val atom(Ex *x) {
         }
         if (s == k_known) return I(a.st != UNK, 0);
         a.cls = 0; return a;
+      }
+      if (peek(x, o_lp) && s == k_bytes) {
+        x->p++; Tok nm = x->p < x->t.n ? x->t.t[x->p++] : (Tok){0};
+        close_(x, o_rp);
+        if (nm.k == ID && nm.u.s->has_unit) return (Val){BYTES, 0, nm.u.s->unit_n, nm.u.s->unit_d, 0};
+        return (Val){0};
       }
       if (peek(x, o_lp) && (s == k_fits || s == k_len || s == k_file || s == k_arg)) {
         x->p++; a = expr(x, 1); if (peek(x, o_comma)) { x->p++; b = expr(x, 1); }
@@ -1266,6 +1281,127 @@ static void settle_nodes(Nodes top) {
     if (quiet > 64) { die((Where){0, 0}, "counterfeit: these decrees never settle"); break; }
   }
   free(it);
+}
+
+/* ---------------------------------------------------------------- isolated units (SPEC §10.2) */
+typedef struct {
+  Sym *s; Val val, old; int round; Rule *rules, *over; int rround;
+  int ghost; Val gval, glast; int ground, gflow, floor;
+} SymSave;
+typedef struct { char *name; i64 val; Sym *cls; } UnitExport;
+
+static void load_unit(const char *path, Sym *prefix, Where w, int depth) {
+  if (depth > 64) { die(w, "use cycle"); return; }
+
+  /* Snapshot caller world state */
+  Line *sv_L = L; int sv_nL = nL, sv_capL = capL;
+  Buf sv_out = out, sv_errs = errs;
+  int sv_round = round_, sv_memo = memo_on, sv_tr = tracing, sv_lst = listing;
+  Shape *sv_sh = shapes, *sv_osh = overshapes;
+  G *sv_gtab[4096]; memcpy(sv_gtab, gtab, sizeof sv_gtab);
+
+  int nsv = 0, csv = 256;
+  SymSave *sv = malloc(sizeof(SymSave) * (size_t)csv);
+  for (int b = 0; b < 1 << 14; b++) {
+    for (Sym *s = tab[b]; s; s = s->next) {
+      if (nsv == csv) sv = realloc(sv, sizeof(SymSave) * (size_t)(csv *= 2));
+      sv[nsv++] = (SymSave){s, s->val, s->old, s->round, s->rules, s->over, s->rround,
+                            s->ghost, s->gval, s->glast, s->ground, s->gflow, s->floor};
+      s->val = (Val){0}; s->old = (Val){0}; s->round = 0;
+      s->rules = 0; s->over = 0; s->rround = 0;
+      s->ghost = 0; s->gval = (Val){0}; s->glast = (Val){0};
+      s->ground = 0; s->gflow = 0; s->floor = 0;
+    }
+  }
+  memset(gtab, 0, sizeof gtab);
+  L = 0; nL = 0; capL = 0;
+  out = (Buf){0}; errs = (Buf){0};
+  shapes = 0; overshapes = 0;
+  memo_on = 0; tracing = 0; listing = 0;
+
+  /* Load, parse, and settle sub-unit in its isolated world */
+  Nodes sub_top = {0};
+  load(path, depth);
+  if (!session_die) parse(&sub_top, 0, 0);
+  if (!session_die) settle_nodes(sub_top);
+
+  /* Collect sub-unit output bytes and k=0 non-local exports */
+  int sub_err = session_die || errs.n > 0;
+  char *sub_err_msg = 0;
+  if (errs.n) { sub_err_msg = malloc(errs.n + 1); memcpy(sub_err_msg, errs.d, errs.n); sub_err_msg[errs.n] = 0; }
+  char *unit_bytes = NEW(P, char, out.n + 1);
+  if (out.n) memcpy(unit_bytes, out.d, out.n);
+  unit_bytes[out.n] = 0;
+  i64 unit_len = (i64)out.n;
+
+  UnitExport *exps = 0; int nexps = 0, cexps = 0;
+  if (!sub_err) {
+    for (int b = 0; b < 1 << 14; b++) {
+      for (Sym *s = tab[b]; s; s = s->next) {
+        if (s->round != round_ || s->val.st != INT || s->val.k != 0) continue;
+        if (!s->name[0] || s->name[0] == '^' || s->name[0] == '~' || strchr(s->name, '.')) continue;
+        if (nexps == cexps) exps = realloc(exps, sizeof(UnitExport) * (size_t)(cexps = cexps * 2 + 16));
+        exps[nexps++] = (UnitExport){s->name, s->val.v, s->val.cls};
+      }
+    }
+  }
+
+  /* Restore caller world state */
+  free(L); free(out.d); free(errs.d);
+  L = sv_L; nL = sv_nL; capL = sv_capL;
+  out = sv_out; errs = sv_errs;
+  round_ = sv_round; memo_on = sv_memo; tracing = sv_tr; listing = sv_lst;
+  shapes = sv_sh; overshapes = sv_osh;
+  memcpy(gtab, sv_gtab, sizeof sv_gtab);
+  for (int b = 0; b < 1 << 14; b++) {
+    for (Sym *s = tab[b]; s; s = s->next) {
+      s->val = (Val){0}; s->old = (Val){0}; s->round = 0;
+      s->rules = 0; s->over = 0; s->rround = 0;
+      s->ghost = 0; s->gval = (Val){0}; s->glast = (Val){0};
+      s->ground = 0; s->gflow = 0; s->floor = 0;
+    }
+  }
+  for (int i = 0; i < nsv; i++) {
+    Sym *s = sv[i].s;
+    s->val = sv[i].val; s->old = sv[i].old; s->round = sv[i].round;
+    s->rules = sv[i].rules; s->over = sv[i].over; s->rround = sv[i].rround;
+    s->ghost = sv[i].ghost; s->gval = sv[i].gval; s->glast = sv[i].glast;
+    s->ground = sv[i].ground; s->gflow = sv[i].gflow; s->floor = sv[i].floor;
+  }
+  free(sv);
+
+  if (sub_err) {
+    if (sub_err_msg) { die(w, sub_err_msg); free(sub_err_msg); }
+    else if (!session_die) die(w, "unit failed to settle");
+    free(exps);
+    return;
+  }
+  free(sub_err_msg);
+
+  /* Bind unit bytes onto `prefix` and inject `let P.<name> [: cls] = <val>` lines */
+  prefix->unit_d = unit_bytes;
+  prefix->unit_n = unit_len;
+  prefix->has_unit = 1;
+
+  for (int i = 0; i < nexps; i++) {
+    char qname[512];
+    snprintf(qname, sizeof qname, "%s.%s", prefix->name, exps[i].name);
+    Sym *qs = sy(qname);
+    int nt = exps[i].cls ? 6 : 4;
+    Tok *ts = NEW(P, Tok, (size_t)nt);
+    int k = 0;
+    ts[k++] = (Tok){ID, 0, 0, {.s = k_let}};
+    ts[k++] = (Tok){ID, 0, 0, {.s = qs}};
+    if (exps[i].cls) {
+      ts[k++] = (Tok){OP, 0, 0, {.s = o_colon}};
+      ts[k++] = (Tok){ID, 0, 0, {.s = exps[i].cls}};
+    }
+    ts[k++] = (Tok){OP, 0, 0, {.s = o_eq}};
+    ts[k++] = (Tok){NUM, 0, exps[i].val, {0}};
+    if (nL == capL) L = realloc(L, sizeof *L * (size_t)(capL = capL * 2 + 256));
+    L[nL++] = (Line){(Span){ts, nt}, w, 0};
+  }
+  free(exps);
 }
 
 /* ---------------------------------------------------------------- trace, --why, provenance, coverage output */
@@ -1906,7 +2042,7 @@ static int run_session(void) {
 /* ---------------------------------------------------------------- main */
 int main(int argc, char **argv) {
   struct { Sym **p; const char *s; } kw[] = {{&k_end,"end"},{&k_else,"else"},{&k_if,"if"},{&k_rule,"rule"},{&k_let,"let"},{&k_emit,"emit"},{&k_fill,"fill"},{&k_org,"org"},
-    {&k_assert,"assert"},{&k_ghost,"ghost"},{&k_next,"next"},{&k_include,"include"},{&k_known,"known"},{&k_has,"has"},{&k_last,"last"},{&k_fits,"fits"},{&k_len,"len"},{&k_file,"file"},{&k_arg,"arg"},
+    {&k_assert,"assert"},{&k_ghost,"ghost"},{&k_next,"next"},{&k_include,"include"},{&k_use,"use"},{&k_as,"as"},{&k_bytes,"bytes"},{&k_known,"known"},{&k_has,"has"},{&k_last,"last"},{&k_fits,"fits"},{&k_len,"len"},{&k_file,"file"},{&k_arg,"arg"},
     {&o_arrow,"=>"},{&o_bar,"|"},{&o_colon,":"},{&o_comma,","},{&o_lb,"["},{&o_rb,"]"},{&o_lp,"("},{&o_rp,")"},{&o_dollar,"$"},{&o_eq,"="},{&o_q,"?"},{&o_at,"@"},{&o_minus,"-"},{&o_tilde,"~"},{&o_bang,"!"}};
   for (size_t i = 0; i < sizeof kw / sizeof *kw; i++) *kw[i].p = sy(kw[i].s);
 

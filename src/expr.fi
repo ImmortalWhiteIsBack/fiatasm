@@ -562,6 +562,8 @@ eval_atom:
     jeq s3, r0, .do_kl
     ld r0, [ctx + CTX_KW_LAST]
     jeq s3, r0, .do_kl
+    ld r0, [ctx + CTX_KW_BYTES]
+    jeq s3, r0, .do_bytes
     ld r0, [ctx + CTX_KW_FITS]
     jeq s3, r0, .do_builtin
     ld r0, [ctx + CTX_KW_LEN]
@@ -571,6 +573,41 @@ eval_atom:
     ld r0, [ctx + CTX_KW_ARG]
     jeq s3, r0, .do_builtin
     jmp .id_no_call
+
+.do_bytes:
+    ; bytes(P): returns VAL_BYTES of unit bound by `use "..." as P`
+    ld r0, [s0 + EX_P]
+    add r0, 1                               ; skip '('
+    ld r1, [s0 + EX_N]
+    set s4, 0
+    jae r0, r1, .by_close
+    mov r3, r0
+    mul r3, TOK_SIZE
+    ld r2, [s0 + EX_TOKS]
+    add r2, r3
+    add r0, 1
+    st [s0 + EX_P], r0
+    ld r3, [r2 + TOK_K]
+    jne r3, TOK_ID_K, .by_close
+    ld s4, [r2 + TOK_V]
+.by_close:
+    mov r0, s0
+    ld r1, [ctx + CTX_OP_RP]
+    call ex_close
+    jeq s4, 0, .done
+    ld r0, [s4 + SYM_HASUNIT]
+    jeq r0, 0, .done
+    set r0, VAL_BYTES
+    st [s1 + VAL_ST], r0
+    set r0, 0
+    st [s1 + VAL_K], r0
+    ld r0, [s4 + SYM_UNITN]
+    st [s1 + VAL_V], r0
+    ld r0, [s4 + SYM_UNIT]
+    st [s1 + VAL_B], r0
+    set r0, 0
+    st [s1 + VAL_CLS], r0
+    jmp .done
 
 .do_kl:
     ; known(G) / last(G) / known(G[E]) / last(G[E])

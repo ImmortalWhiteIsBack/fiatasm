@@ -12,7 +12,15 @@ for block in '\n'.join(text).split('\n=== ')[0:]:
     k = next(i for i, l in enumerate(lines) if l.startswith('---'))
     src, mark, want = '\n'.join(lines[:k]) + '\n', lines[k][3:].strip(), ''.join(lines[k+1:]).replace(' ', '')
     with tempfile.TemporaryDirectory() as d:
-        i, o = d + '/in.fi', d + '/out'; open(i, 'w').write(src)
+        i, o = d + '/in.fi', d + '/out'
+        cur_f, cur_lines = i, []
+        for ln in src.splitlines():
+            if ln.startswith('<<< '):
+                open(cur_f, 'w').write('\n'.join(cur_lines) + '\n')
+                cur_f, cur_lines = os.path.join(d, ln[4:].strip()), []
+            else:
+                cur_lines.append(ln)
+        open(cur_f, 'w').write('\n'.join(cur_lines) + '\n')
         p = subprocess.run(cmd + [i, o], capture_output=True, text=True); n += 1
         got = open(o, 'rb').read().hex() if p.returncode == 0 and os.path.exists(o) else None
         if mark[:1] == '!': ok = got is None and mark[1:].strip() in p.stderr and 'Traceback' not in p.stderr
