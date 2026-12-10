@@ -133,47 +133,53 @@ err_msg:
 ; val_zero(dst=r0) – zero 40-byte Val struct. Preserves s0..s4.
 val_zero:
     begin
-    set r1, 0
-    st [r0 + VAL_ST], r1
-    st [r0 + VAL_K], r1
-    st [r0 + VAL_V], r1
-    st [r0 + VAL_B], r1
-    st [r0 + VAL_CLS], r1
+    as r0, *Val
+    set.t r1, 0, t.i64
+    set r0, Val.st, r1
+    set r0, Val.k, r1
+    set r0, Val.v, r1
+    as r1, t.ptr
+    set r0, Val.b, r1
+    set r0, Val.cls, r1
     return
 
 ; val_copy(dst=r0, src=r1) – copy 40-byte Val struct. Preserves s0..s4.
 val_copy:
     begin
-    ld r2, [r1 + VAL_ST]
-    st [r0 + VAL_ST], r2
-    ld r2, [r1 + VAL_K]
-    st [r0 + VAL_K], r2
-    ld r2, [r1 + VAL_V]
-    st [r0 + VAL_V], r2
-    ld r2, [r1 + VAL_B]
-    st [r0 + VAL_B], r2
-    ld r2, [r1 + VAL_CLS]
-    st [r0 + VAL_CLS], r2
+    as r0, *Val
+    as r1, *Val
+    get r2, r1, Val.st
+    set r0, Val.st, r2
+    get r2, r1, Val.k
+    set r0, Val.k, r2
+    get r2, r1, Val.v
+    set r0, Val.v, r2
+    get r2, r1, Val.b
+    set r0, Val.b, r2
+    get r2, r1, Val.cls
+    set r0, Val.cls, r2
     return
 
 ; val_same(a=r0, b=r1) -> r0 (1 if identical, 0 otherwise). Preserves s0..s4.
 val_same:
     begin
-    ld r2, [r0 + VAL_ST]
-    ld r3, [r1 + VAL_ST]
+    as r0, *Val
+    as r1, *Val
+    get r2, r0, Val.st
+    get r3, r1, Val.st
     jne r2, r3, .no
-    ld r3, [r0 + VAL_K]
-    ld r4, [r1 + VAL_K]
+    get r3, r0, Val.k
+    get r4, r1, Val.k
     jne r3, r4, .no
-    ld r3, [r0 + VAL_V]
-    ld r4, [r1 + VAL_V]
+    get r3, r0, Val.v
+    get r4, r1, Val.v
     jne r3, r4, .no
-    ld r3, [r0 + VAL_CLS]
-    ld r4, [r1 + VAL_CLS]
+    get r3, r0, Val.cls
+    get r4, r1, Val.cls
     jne r3, r4, .no
     jne r2, VAL_BYTES, .yes
-    ld r4, [r0 + VAL_B]
-    ld r5, [r1 + VAL_B]
+    get r4, r0, Val.b
+    get r5, r1, Val.b
     jeq r4, r5, .yes
     mov r2, r3                              ; len = VAL_V
     mov r0, r4
@@ -200,14 +206,15 @@ decree:
     mov s1, r1                              ; s1 = v
     mov s2, r2                              ; s2 = k
     mov s3, r3                              ; s3 = cls
+    as s0, *Sym
 
     ld r4, [ctx + CTX_ROUND]
-    ld r5, [s0 + SYM_ROUND]
+    get r5, s0, Sym.round
     jne r5, r4, .fresh
 
     ; Decreed twice in same round: record error, later value stands (SPEC §3)
     call err_begin
-    ld r0, [s0 + SYM_NAME]
+    get r0, s0, Sym.name
     call err_cstr
     lea r0, str_dec_twice
     call err_cstr
@@ -216,21 +223,22 @@ decree:
 
 .fresh:
     ; Save previous round's value into SYM_OLD if from round - 1, else zero SYM_OLD
+    as s0, *Sym
     sub r4, 1
     jne r5, r4, .clear_old
-    mov r0, s0
-    add r0, SYM_OLD
-    mov r1, s0
-    add r1, SYM_VAL
+    lea.f r0, s0, Sym.old
+    lea.f r1, s0, Sym.val
     call val_copy
     jmp .bump
 .clear_old:
-    mov r0, s0
-    add r0, SYM_OLD
+    as s0, *Sym
+    lea.f r0, s0, Sym.old
     call val_zero
 .bump:
+    as s0, *Sym
     ld r4, [ctx + CTX_ROUND]
-    st [s0 + SYM_ROUND], r4
+    as r4, t.i64
+    set s0, Sym.round, r4
     ld r4, [ctx + CTX_NDECREED]
     add r4, 1
     st [ctx + CTX_NDECREED], r4
@@ -257,11 +265,12 @@ gcell_of:
     push s2
     mov s0, r0                              ; Sym*
     mov s1, r1                              ; idx
+    as s0, *Sym
     ; bucket = (sym->hash ^ (idx * 1099511628211)) & GTAB_MASK
     set r2, 0x100000001b3
     mov r3, s1
     mul r3, r2
-    ld r4, [s0 + SYM_HASH]
+    get r4, s0, Sym.hash
     xor r3, r4
     and r3, GTAB_MASK
     shl r3, 3
@@ -270,12 +279,14 @@ gcell_of:
     ld r4, [s2 + 0]                         ; GCell* g
 .loop:
     jeq r4, 0, .create
-    ld r0, [r4 + GC_SYM]
+    as r4, *GCell
+    get r0, r4, GCell.sym
     jne r0, s0, .next
-    ld r0, [r4 + GC_IDX]
+    get r0, r4, GCell.idx
     jeq r0, s1, .found
 .next:
-    ld r4, [r4 + GC_NEXT]
+    as r4, *GCell
+    get r4, r4, GCell.next
     jmp .loop
 .create:
     mov r0, ctx
@@ -283,10 +294,14 @@ gcell_of:
     set r1, GC_SIZE
     call arena_alloc
     mov r4, r0
-    st [r4 + GC_SYM], s0
-    st [r4 + GC_IDX], s1
+    as r4, *GCell
+    as s0, *Sym
+    as s1, t.i64
+    set r4, GCell.sym, s0
+    set r4, GCell.idx, s1
     ld r0, [s2 + 0]
-    st [r4 + GC_NEXT], r0
+    as r0, t.ptr
+    set r4, GCell.next, r0
     st [s2 + 0], r4
 .found:
     mov r0, r4
@@ -298,14 +313,14 @@ gcell_of:
 ; greg_read(sym=r0, out_val=r1) – read ghost register if valid in current round & flow. Preserves s0..s4.
 greg_read:
     begin
-    ld r2, [r0 + SYM_GROUND]
+    as r0, *Sym
+    get r2, r0, Sym.ground
     ld r3, [ctx + CTX_ROUND]
     jne r2, r3, .unk
-    ld r2, [r0 + SYM_GFLOW]
+    get r2, r0, Sym.gflow
     ld r3, [ctx + CTX_FLOW]
     jne r2, r3, .unk
-    mov r2, r0
-    add r2, SYM_GVAL
+    lea.f r2, r0, Sym.gval
     mov r0, r1
     mov r1, r2
     call val_copy
@@ -321,11 +336,11 @@ gmem_read:
     push s0
     mov s0, r2
     call gcell_of                           ; r0 = GCell*
-    ld r2, [r0 + GC_ROUND]
+    as r0, *GCell
+    get r2, r0, GCell.round
     ld r3, [ctx + CTX_ROUND]
     jne r2, r3, .unk
-    mov r1, r0
-    add r1, GC_VAL
+    lea.f r1, r0, GCell.val
     mov r0, s0
     call val_copy
     pop s0
@@ -339,15 +354,15 @@ gmem_read:
 ; name_read(sym=r0, out_val=r1) – read regular symbol or ghost register. Preserves s0..s4.
 name_read:
     begin
-    ld r2, [r0 + SYM_GHOST]
+    as r0, *Sym
+    get r2, r0, Sym.ghost
     jne r2, 0, .is_ghost
-    ld r2, [r0 + SYM_ROUND]
+    get r2, r0, Sym.round
     jeq r2, 0, .unk
     ld r3, [ctx + CTX_ROUND]
     sub r3, 1
     jlt r2, r3, .unk
-    mov r2, r0
-    add r2, SYM_VAL
+    lea.f r2, r0, Sym.val
     mov r0, r1
     mov r1, r2
     call val_copy
