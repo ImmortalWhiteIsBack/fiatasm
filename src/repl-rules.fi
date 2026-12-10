@@ -1,0 +1,215 @@
+; repl-rules.fi – Inspect rule and shape definitions with their original source.
+;
+; Layer: portable Lira, using the settled top-level AST. Rule spans are
+; preserved by the REPL build of the block parser. All functions preserve
+; s0..s4. Globs match the first word of a rule or shape pattern.
+
+; repl_rule_head(node=r0) -> r0 head Sym* or 0.
+repl_rule_head:
+    begin
+    ld r1, [r0 + NODE_K]
+    jeq r1, NODE_RULE, .rule
+    jne r1, NODE_SHAPE, .none
+    ld r0, [r0 + NODE_PTR]
+    ld r0, [r0 + SH_LINES]
+    ld r0, [r0 + SL_PAT]
+    jmp .head
+.rule:
+    ld r0, [r0 + NODE_PTR]
+    ld r0, [r0 + RULE_PAT]
+.head:
+    ld r1, [r0 + PAT_LIT]
+    jeq r1, 0, .none
+    ld r1, [r0 + PAT_TOK + TOK_K]
+    jne r1, TOK_ID_K, .none
+    ld r0, [r0 + PAT_TOK + TOK_V]
+    return
+.none:
+    set r0, 0
+    return
+
+; repl_show_rules(glob=r0) -> r0 status. Newer definitions are shown first.
+repl_show_rules:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0
+    ld1 r0, [s0 + 0]
+    jeq r0, 0, .usage
+    ld r1, [ctx + CTX_REPL_TOP]
+    ld s1, [r1 + BUF_DATA]
+    ld s2, [r1 + BUF_LEN]
+    add s2, s1
+    set s3, 0
+.loop:
+    jle s2, s1, .shown
+    sub s2, NODE_SIZE
+    mov r0, s2
+    call repl_rule_head
+    jeq r0, 0, .loop
+    ld r1, [r0 + SYM_NAME]
+    mov r0, s0
+    call repl_glob
+    jeq r0, 0, .loop
+    mov r0, s2
+    call repl_rule_excerpt
+    set s3, 1
+    jmp .loop
+.shown:
+    jne s3, 0, .done
+    lea r0, repl_rule_empty
+    call repl_puts
+    jmp .done
+.usage:
+    lea r0, repl_rule_usage
+    call repl_puts
+.done:
+    set r0, 0
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_glob(pattern=r0, text=r1) -> r0 boolean. Match '*' and '?'.
+repl_glob:
+    begin
+    set r2, 0                             ; pattern immediately after last star
+    set r3, 0                             ; next text byte that star can consume
+.next:
+    ld1 r4, [r0 + 0]
+    ld1 r5, [r1 + 0]
+    jeq r4, '*', .star
+    jeq r5, 0, .end
+    jeq r4, '?', .consume
+    jne r4, r5, .retry
+.consume:
+    add r0, 1
+    add r1, 1
+    jmp .next
+.star:
+    add r0, 1
+    mov r2, r0
+    mov r3, r1
+    jmp .next
+.retry:
+    jeq r2, 0, .no
+    ld1 r4, [r3 + 0]
+    jeq r4, 0, .no
+    add r3, 1
+    mov r1, r3
+    mov r0, r2
+    jmp .next
+.end:
+    jne r4, 0, .no
+    set r0, 1
+    return
+.no:
+    set r0, 0
+    return
+
+; repl_rule_excerpt(node=r0) – show source location and original source span.
+repl_rule_excerpt:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0
+    ld s1, [s0 + NODE_FILE]
+    ld s2, [s0 + NODE_LINE]
+    lea r0, repl_color_muted
+    call repl_accent
+    mov r0, s1
+    call repl_puts
+    lea r0, str_colon
+    call repl_puts
+    mov r0, s2
+    call repl_decimal
+    lea r0, repl_color_reset
+    call repl_accent
+    lea r0, str_nl
+    call repl_puts
+
+    ld r0, [ctx + CTX_REPL_FILE]
+    jeq r0, s1, .cached
+    mov r0, s1
+    mov r1, ctx
+    add r1, CTX_REPL_FILE_LEN
+    call repl_slurp
+    jeq r0, 0, .done
+    st [ctx + CTX_REPL_FILE_DATA], r0
+    st [ctx + CTX_REPL_FILE], s1
+.cached:
+    ld s3, [ctx + CTX_REPL_FILE_DATA]
+    ld s4, [ctx + CTX_REPL_FILE_LEN]
+    add s4, s3
+    ld r0, [s0 + NODE_A + BUF_DATA]
+    jne r0, s1, .one_line
+    ld s1, [s0 + NODE_A + BUF_LEN]
+    jmp .start
+.one_line:
+    mov s1, s2
+.start:
+    set r2, 1
+.seek:
+    jae s3, s4, .done
+    jeq r2, s2, .found
+    ld1 r0, [s3 + 0]
+    add s3, 1
+    jne r0, 10, .seek
+    add r2, 1
+    jmp .seek
+.found:
+    mov r1, s3
+.end:
+    jae s3, s4, .write
+    ld1 r0, [s3 + 0]
+    add s3, 1
+    jne r0, 10, .end
+    jae r2, s1, .write
+    add r2, 1
+    jmp .end
+.write:
+    mov r2, s3
+    sub r2, r1
+    set r0, 1
+    dev DEV_WRITE
+    lea r0, str_nl
+    call repl_puts
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_decimal(n=r0) – write an unsigned decimal number to stdout.
+repl_decimal:
+    begin
+    mov r1, ctx
+    add r1, 188
+    set r2, 0
+    st1 [r1 + 0], r2
+    set r2, 10
+.digit:
+    mov r3, r0
+    rem r3, r2
+    div r0, r2
+    add r3, '0'
+    sub r1, 1
+    st1 [r1 + 0], r3
+    jne r0, 0, .digit
+    mov r0, r1
+    call repl_puts
+    return
+
+repl_rule_empty:
+    emit 1, "No matching rules. Try :rule mov* or press Tab after a rule prefix.", 10, 0
+repl_rule_usage:
+    emit 1, "Try :rule mov for every mov definition, :rule mov* for a prefix, or :rule * for all rules.", 10, 0
+align 4

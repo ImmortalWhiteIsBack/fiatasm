@@ -49,6 +49,34 @@ Run `python3 tools/isa_coverage.py --detail air` for coverage against the LLVM I
 
 The Metal toolchain is needed to package the AIR and for `make air-metal`. Run `make air-gpu` on a Mac with a Metal device to test the example on hardware.
 
+## REPL
+
+```sh
+make repl
+./build/fiat-repl
+```
+
+The REPL is written in Fiat assembly and built by the self-hosted assembler. It runs natively on macOS arm64 and Linux arm64 or x86-64. Enter assembles and runs one cell on the native target. Registers, flags, the stack, and writable data persist after a successful run. Fault rollback covers the session's register and memory state.
+
+```text
+set r0, 40
+add r0, 2
+:p $r0
+:x @stack, 16
+:rule mov*
+```
+
+- Terminals at least 68 columns wide and 13 rows tall show a dashboard with register and hex/ASCII memory panes. Click to focus, scroll with the wheel or Page Up and Page Down, and drag the center or bottom border to resize. The memory view fits its bytes to the available width and height. Ctrl-T toggles the dashboard.
+- Tab completes commands, instruction names, operands, labels, and rule names. Press Tab after `:x ` for the available memory aliases. `:maps` shows the actual address ranges, and `:help x` explains address syntax.
+- Use `:begin` to collect a block. Finish with `:run` to execute it, `:code` to keep callable code, `:data` to store writable bytes, or `:cancel` to discard it. Pasted assembly is staged for review with `:show`.
+- `:offset Type.field` shows layout, and `:field label, Type.field` reads the field. `:rule mov*` shows every matching rule or shape. `:tutorial ?` lists topics, and `:tutorial next` walks through them.
+
+### Cross-ISA work
+
+Use `:target arm64`, `:target x86-64`, or `:target rv64` in an empty session to switch the active rules and completion. Other targets assemble into readable bytes without executing on the host. `:rule add*` inspects the active rules, and `:x @code` shows the result. `:reset` clears a session before switching, and `:target native` selects the host ISA.
+
+For execution, install QEMU user mode on Linux, or run `make repl-qemu-image` on macOS with Docker. `make repl` includes the three static Linux guest binaries. Run `:qemu rv64`, `:qemu x86-64`, or `:qemu arm64` to open a separate guest. Bare `:qemu` uses the selected ISA. Each guest has its own source, registers and memory. `:quit` returns to the host session.
+
 ## Repository
 
 | Path | What |
