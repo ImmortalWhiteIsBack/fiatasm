@@ -1,7 +1,7 @@
 /* fiat0.c - Fiat stage 0: the bootstrap. One file, C99, libc only.
  *     cc -O2 -o fiat0 seed/fiat0.c      fiat0 [--with RULES.fi]... IN.fi OUT [ARG...]
- * Implements SPEC 1-6 and nothing else, with the data structures src/fiat.fi should use.
- * seed/lab.py is the second, independent implementation, with tracing; tests compare them byte for byte. */
+ * Implements SPEC 1-6, 10.2 (use/bytes), and --with / with "path" – pure bootstrap.
+ * Self-hosted Fiat (src/fiat-*.fi, build/fiat) is the independent implementation with tracing; tests compare them byte for byte. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
