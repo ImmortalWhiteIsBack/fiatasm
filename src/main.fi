@@ -170,7 +170,8 @@ main:
     st [r2 + SYM_OVER], r1
     ld r0, [ctx + 8*DEV_TRACE]
     jeq r0, 0, .over_rule_done
-    push r4
+    push r4                                ; preserve overlay cursor and end across the device call
+    push r5
     set r0, TRACE_RULE
     st [ctx + CTX_TRACE_EX + 0], r0
     st [ctx + CTX_TRACE_EX + 8], r1         ; rule_ptr
@@ -186,6 +187,7 @@ main:
     add r0, CTX_TRACE_EX
     set r1, 48
     dev DEV_TRACE
+    pop r5
     pop r4
 .over_rule_done:
     add r4, NODE_SIZE

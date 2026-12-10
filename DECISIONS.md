@@ -2,6 +2,7 @@
 
 Newest first. Date, what, why, what would change it.
 
+- 2026-12-10. Save both overlay loop pointers across `DEV_TRACE` (`#51`). The C ABI lets devices clobber temporary registers. `make search` caught the failure with tracing enabled.
 - 2026-12-10. Recheck the committed image before REPL inspection, and reject a malformed bracketed paste as one unit (`#51`). A cold build from changed includes can disagree with live memory, and a partially staged paste can run instructions the user did not submit separately.
 - 2026-12-10. Move observability (`--trace`, `--why`, `--listing`, `--provenance`, `--provenance-note`, `--dwarf`, `--coverage`, `--stats`, `--names`, `--probe`) onto self-hosted Fiat (`DEV_TRACE` in `src/` + `src/fiat_cli.c` linked with `build/libfiat.a`), split standalone `--session` into `tools/fiat_session.c` (tracked in `#38`), and shrink `seed/fiat0.c` back to <= 700 lines of pure C99 bootstrap (`#22`). Keeps the C bootstrap small and auditable while making self-hosted Fiat the engine behind all observability and tooling. Would change only if `--session` is ported into self-hosted Lira (`#38`), at which point `tools/fiat_session.c` is retired too.
 - 2026-12-10. Emit AIR 2.5 / Metal 3.0 directly from `lib/air.fi`. Typed-pointer LLVM bitcode and compute metadata give us a binary target for macOS 13+ with Apple tooling as the oracle. Add deployment targets when a kernel needs newer features.
