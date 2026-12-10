@@ -95,6 +95,11 @@ rule br_if n
     emit 1, 0x0D
     uleb n
 end
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (br_table: 0x0E)"
+rule br_table.hdr n
+    emit 1, 0x0E
+    uleb n
+end
 @from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (return: 0x0F)"
 rule w.return => emit 1, 0x0F
 @from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (call: 0x10)"

@@ -42,3 +42,11 @@ Recurring pitfalls and their recoveries. Read before starting work; add an entry
 - **The default ad hoc signing identifier depends on the filename.** Omitting `--identifier` made the macOS self-host stages differ even though Fiat emitted identical Mach-O bytes.
   - Do: use a fixed identifier and `--timestamp=none`. Compare the signed executables across build stages.
   - Learned during M5 (`make selfhost` on Apple silicon).
+
+- **`arena_alloc` slow path clobbers `r5`/`r6` on x86-64 (`sys.mmap`).** Holding live values in volatile `r`-registers across `call arena_alloc` works until an arena crosses 1 MiB and triggers `DEV_MEM`, which zeroes `r5` (`r9`, `mmap` offset) and `r6` (`r10`, `mmap` flags).
+  - Do: push any live volatile values on the stack (or keep them in `s0`–`s4`) across `call arena_alloc`.
+  - Learned during Wave 4 (`src/exec.fi:460` caught via `fiat0 --why`).
+
+- **Later rules win (`SPEC.md` §3.2): write general `v` forms before typed `:reg` forms.** Putting `rule add d:reg, v` after `rule add d:reg, s:reg` shadows the register form because a `:reg` name is also an expression.
+  - Do: always declare the untyped immediate rule first and the `:reg`-constrained rule second.
+  - Learned during Wave 4 (`lib/lira-wasm.fi`).

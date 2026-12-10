@@ -60,7 +60,7 @@ $(MAC): $(MAC_SRC) src/*.fi lib/*.fi build/fiat0
 	$(call assemble_macos,$(F),$<,$@)
 else
 HOST_FIAT = build/fiat-x64
-CHECKS = isa elfcheck libfiat search m7 m8 wave3 wave6 lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse
+CHECKS = isa elfcheck libfiat search m7 m8 wave3 wave4 wave6 lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse
 smoke: lux
 fiat: build/fiat-x64 build/fiat-a64 build/fiat-rv64
 	python3 tests/run.py build/fiat-x64
@@ -175,6 +175,15 @@ m8: build/fiat0 build/fiatd build/fiat-client
 	python3 spikes/m8_check.py
 wave3: build/fiat0 build/fiat-x64
 	python3 spikes/wave3_check.py
+build/fiat.wasm: src/fiat-wasm.fi src/*.fi lib/*.fi build/fiat0
+	$(F) $< $@
+wave4: build/fiat.wasm build/fiat-x64
+	build/fiat-x64 src/fiat-wasm.fi build/fiat-wasm-from-x64
+	cmp build/fiat.wasm build/fiat-wasm-from-x64
+	node tools/fiat-wasm.js build/fiat.wasm src/fiat-x64.fi build/fiat-x64-from-wasm
+	cmp build/fiat-x64 build/fiat-x64-from-wasm
+	node tools/fiat-wasm.js build/fiat.wasm src/fiat-wasm.fi build/fiat-wasm-from-wasm
+	cmp build/fiat.wasm build/fiat-wasm-from-wasm
 wave6: build/fiat0
 	python3 spikes/lsp_check.py
 clean:
@@ -182,4 +191,4 @@ clean:
 build/memcheck-x64 build/memcheck-a64: src/*.fi spikes/memcheck.fi
 build/lexdump-x64 build/lexdump-a64: src/*.fi spikes/lexdump.fi
 build/blockdump-x64 build/blockdump-a64: src/*.fi spikes/blockdump.fi
-.PHONY: fiat0 smoke check lint isa elfcheck libfiat search m7 m8 wave3 wave6 conform fiat selfhost cross machocheck lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse clean
+.PHONY: fiat0 smoke check lint isa elfcheck libfiat search m7 m8 wave3 wave4 wave6 conform fiat selfhost cross machocheck lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse clean

@@ -457,16 +457,17 @@ apply_rule:
     mov r6, ctx
     add r6, 200                             ; &gnt
     call inst_toks
-    mov r5, r0                              ; gtoks
-    ld r6, [ctx + 200]                      ; gnt
+    push r0                                 ; save gtoks across arena_alloc (DEV_MEM clobbers r5/r6)
+    ld r0, [ctx + 200]
+    push r0                                 ; save gnt
     mov r0, ctx
     add r0, CTX_ARENA_S
     set r1, VAL_SIZE
     call arena_alloc
-    push r0                                 ; &gval
-    mov r2, r0
-    mov r0, r5
-    mov r1, r6
+    mov r2, r0                              ; &gval
+    pop r1                                  ; gnt
+    pop r0                                  ; gtoks
+    push r2                                 ; save &gval
     call eval_span
     pop r2                                  ; &gval
     pop r4                                  ; Arm* m

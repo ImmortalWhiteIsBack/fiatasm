@@ -1,0 +1,21 @@
+; fiat-wasm.fi – Self-hosted Fiat assembler targeting WebAssembly 2.0 (GROWTH Wave 4, #15).
+;
+; Layer: top-level WebAssembly module composition (lira-wasm + std + core).
+; Build: build/fiat0 src/fiat-wasm.fi build/fiat.wasm
+; Run:   node tools/fiat-wasm.js build/fiat.wasm IN.fi OUT [ARG...]
+
+include "../lib/lira-wasm.fi"
+include "../lib/std.fi"
+
+wasm.module.begin
+org WASM_BASE
+data_start:
+
+start:
+    call main
+    set r0, 0
+    dev DEV_EXIT
+
+include "main.fi"
+
+image_end:

@@ -1,0 +1,634 @@
+; lira-wasm.fi – Lira portable IR lowering to WebAssembly 2.0 via br_table dispatch loop (Wave 4, #15).
+;
+; Layer: Lira host & lowering (sits between portable Lira `src/*.fi` and `wasm.fi`).
+;
+; Architecture:
+;   Emits a complete, valid WebAssembly 2.0 module whose Code section is a tight
+;   `loop` + `br_table` dispatch loop over 35 compact Lira bytecode ops, and whose
+;   Data section (loaded at `WASM_BASE = 0x10000`) holds the assembled Lira program
+;   and inline data verbatim. Because `org WASM_BASE` anchors the Data section at
+;   its exact linear-memory address, every label, `lea`, inline `emit`, and `callr`
+;   in `src/*.fi` resolves directly to its linear-memory address with zero changes
+;   to portable Lira source.
+;
+; Linear memory layout:
+;   0x000000..0x0007FF  null / guard page
+;   0x000800..0x00087F  register file: 16 * 8-byte little-endian i64 (r0..r6, s0..s4, ctx, sp, t0, t1)
+;   0x001000..0x001FFF  ctx page (4096 zeroed bytes; fiat_dev table + engine state)
+;   0x010000..image_end Lira bytecode + inline data (Wasm active data segment)
+;   0x200000            initial stack pointer (grows down)
+;   0x200000..          DEV_MEM heap allocations (grows up via Wasm memory.grow)
+;
+; Host import ABI:
+;   env.dev(slot: i32, a0: i64, a1: i64, a2: i64) -> i64
+;   Exports: `memory` (linear memory 0), `_start` (() -> ()).
+
+include "wasm.fi"
+include "dev.fi"
+
+let WASM_REGS  = 0x0800
+let WASM_CTX   = 0x1000
+let WASM_BASE  = 0x10000
+let WASM_STACK = 0x200000
+let WASM_PAGES = 64                         ; 4 MiB initial linear memory (grows via DEV_MEM)
+
+; ---- Lira register indices (0..15) ----
+
+let r0  : reg = 0
+let r1  : reg = 1
+let r2  : reg = 2
+let r3  : reg = 3
+let r4  : reg = 4
+let r5  : reg = 5
+let r6  : reg = 6
+
+let s0  : reg = 7
+let s1  : reg = 8
+let s2  : reg = 9
+let s3  : reg = 10
+let s4  : reg = 11
+let ctx : reg = 12
+let t0  : reg = 14
+let t1  : reg = 15
+
+; ---- Bytecode opcodes (0..34) ----
+
+let OP_SET   = 0
+let OP_MOV   = 1
+let OP_LD    = 2
+let OP_LD4   = 3
+let OP_LD1   = 4
+let OP_ST    = 5
+let OP_ST4   = 6
+let OP_ST1   = 7
+let OP_ADD   = 8
+let OP_SUB   = 9
+let OP_AND   = 10
+let OP_OR    = 11
+let OP_XOR   = 12
+let OP_MUL   = 13
+let OP_DIV   = 14
+let OP_REM   = 15
+let OP_SHL   = 16
+let OP_SHR   = 17
+let OP_SAR   = 18
+let OP_JMP   = 19
+let OP_JEQ   = 20
+let OP_JNE   = 21
+let OP_JLT   = 22
+let OP_JGE   = 23
+let OP_JLE   = 24
+let OP_JGT   = 25
+let OP_JB    = 26
+let OP_JAE   = 27
+let OP_PUSH  = 28
+let OP_POP   = 29
+let OP_CALL  = 30
+let OP_CALLR = 31
+let OP_RET   = 32
+let OP_DEV   = 33
+let OP_GETSP = 34
+let OP_COUNT = 35
+
+; ---- Wasm local indices inside _start ----
+
+let L_PC   = 0                              ; i32 program counter
+let L_SP   = 1                              ; i32 stack pointer
+let L_D    = 2                              ; i32 reg byte offset (idx * 8)
+let L_ADDR = 3                              ; i32 effective address / target
+
+; ---- Dispatch loop codegen helpers ----
+
+@says "emit n nested void blocks for br_table dispatch"
+rule w.blocks n
+    if n > 0
+        block void
+        w.blocks n - 1
+    end
+end
+
+@says "emit uleb i..n inclusive for br_table label vector"
+rule w.iota i, n
+    uleb i
+    if i < n
+        w.iota i + 1, n
+    end
+end
+
+@says "push byte offset (reg_idx << 3) for operand byte at [pc + off]"
+rule w.reg_off off
+    local.get L_PC
+    i32.load8_u 0, off
+    i32.const 3
+    i32.shl
+end
+
+@says "advance L_PC by n bytes"
+rule w.adv n
+    local.get L_PC
+    i32.const n
+    i32.add
+    local.set L_PC
+end
+
+@says "emit one memory load case (op, d, b, off32) with Wasm load opcode"
+rule w.case_ld k, load_op
+    finish
+    w.reg_off 1
+    w.reg_off 2
+    i64.load 3, WASM_REGS
+    i32.wrap_i64
+    local.get L_PC
+    i32.load 0, 3
+    i32.add
+    w.mem load_op, 0, 0
+    i64.store 3, WASM_REGS
+    w.adv 7
+    br OP_COUNT - k
+end
+
+@says "emit one memory store case (op, s, b, off32) with Wasm store opcode"
+rule w.case_st k, store_op
+    finish
+    w.reg_off 2
+    i64.load 3, WASM_REGS
+    i32.wrap_i64
+    local.get L_PC
+    i32.load 0, 3
+    i32.add
+    w.reg_off 1
+    i64.load 3, WASM_REGS
+    w.mem store_op, 0, 0
+    w.adv 7
+    br OP_COUNT - k
+end
+
+@says "emit one reg-reg ALU case (op, d, s) with Wasm i64 binary opcode"
+rule w.case_alu k, alu_op
+    finish
+    w.reg_off 1
+    local.tee L_D
+    local.get L_D
+    i64.load 3, WASM_REGS
+    w.reg_off 2
+    i64.load 3, WASM_REGS
+    emit 1, alu_op
+    i64.store 3, WASM_REGS
+    w.adv 3
+    br OP_COUNT - k
+end
+
+@says "emit one shift-imm case (op, d, imm8) with Wasm i64 shift opcode"
+rule w.case_shift k, sh_op
+    finish
+    w.reg_off 1
+    local.tee L_D
+    local.get L_D
+    i64.load 3, WASM_REGS
+    local.get L_PC
+    i32.load8_u 0, 2
+    i64.extend_i32_u
+    emit 1, sh_op
+    i64.store 3, WASM_REGS
+    w.adv 3
+    br OP_COUNT - k
+end
+
+@says "emit one conditional branch case (op, a, b, target32) with Wasm i64 compare opcode"
+rule w.case_jcc k, cmp_op
+    finish
+    w.reg_off 1
+    i64.load 3, WASM_REGS
+    w.reg_off 2
+    i64.load 3, WASM_REGS
+    emit 1, cmp_op
+    w.if void
+        local.get L_PC
+        i32.load 0, 3
+        local.set L_PC
+    w.else
+        w.adv 7
+    finish
+    br OP_COUNT - k
+end
+
+; ---- Complete WebAssembly module header + dispatch loop + data segment header ----
+
+@says "emit Wasm 2.0 module headers, br_table dispatch loop, and Data section preamble"
+rule wasm.module.begin
+    wasm
+
+    ; Section 1: Type (2 types)
+    ;   type 0: (i32, i64, i64, i64) -> (i64)   [env.dev]
+    ;   type 1: () -> ()                         [_start]
+    section 1, type_end - type_start
+type_start:
+    emit 1, 2
+    emit 1, 0x60, 4, i32, i64, i64, i64, 1, i64
+    emit 1, 0x60, 0, 0
+type_end:
+
+    ; Section 2: Import (env.dev -> func 0, type 0)
+    section 2, imp_end - imp_start
+imp_start:
+    emit 1, 1
+    name "env"
+    name "dev"
+    emit 1, 0x00, 0
+imp_end:
+
+    ; Section 3: Function (func 1 -> type 1)
+    section 3, 2
+    emit 1, 1, 1
+
+    ; Section 5: Memory (1 memory, min WASM_PAGES, unbounded max)
+    section 5, mem_end - mem_start
+mem_start:
+    emit 1, 1, 0x00
+    uleb WASM_PAGES
+mem_end:
+
+    ; Section 7: Export ("memory" -> mem 0, "_start" -> func 1)
+    section 7, exp_end - exp_start
+exp_start:
+    emit 1, 2
+    name "memory"
+    emit 1, 0x02, 0
+    name "_start"
+    emit 1, 0x00, 1
+exp_end:
+
+    ; Section 10: Code (1 function body: _start)
+    section 10, code_end - code_start
+code_start:
+    emit 1, 1
+    uleb body_end - body_start
+body_start:
+    ; Locals: 4 x i32 (L_PC, L_SP, L_D, L_ADDR)
+    emit 1, 1
+    uleb 4
+    emit 1, i32
+
+    ; Initialize PC = start, SP = WASM_STACK, reg[ctx] = WASM_CTX
+    i32.const start
+    local.set L_PC
+    i32.const WASM_STACK
+    local.set L_SP
+    i32.const WASM_REGS + ctx * 8
+    i64.const WASM_CTX
+    i64.store 3, 0
+
+    ; Main dispatch loop
+    loop void
+        w.blocks OP_COUNT + 1
+        local.get L_PC
+        i32.load8_u 0, 0
+        br_table.hdr OP_COUNT
+        w.iota 0, OP_COUNT
+
+        ; 0: OP_SET (op, d, imm64)
+        finish
+        w.reg_off 1
+        local.get L_PC
+        i64.load 0, 2
+        i64.store 3, WASM_REGS
+        w.adv 10
+        br OP_COUNT - OP_SET
+
+        ; 1: OP_MOV (op, d, s)
+        finish
+        w.reg_off 1
+        w.reg_off 2
+        i64.load 3, WASM_REGS
+        i64.store 3, WASM_REGS
+        w.adv 3
+        br OP_COUNT - OP_MOV
+
+        ; 2..4: OP_LD, OP_LD4, OP_LD1
+        w.case_ld OP_LD,  0x29              ; i64.load
+        w.case_ld OP_LD4, 0x35              ; i64.load32_u
+        w.case_ld OP_LD1, 0x31              ; i64.load8_u
+
+        ; 5..7: OP_ST, OP_ST4, OP_ST1
+        w.case_st OP_ST,  0x37              ; i64.store
+        w.case_st OP_ST4, 0x3E              ; i64.store32
+        w.case_st OP_ST1, 0x3C              ; i64.store8
+
+        ; 8..15: OP_ADD..OP_REM
+        w.case_alu OP_ADD, 0x7C             ; i64.add
+        w.case_alu OP_SUB, 0x7D             ; i64.sub
+        w.case_alu OP_AND, 0x83             ; i64.and
+        w.case_alu OP_OR,  0x84             ; i64.or
+        w.case_alu OP_XOR, 0x85             ; i64.xor
+        w.case_alu OP_MUL, 0x7E             ; i64.mul
+        w.case_alu OP_DIV, 0x80             ; i64.div_u
+        w.case_alu OP_REM, 0x82             ; i64.rem_u
+
+        ; 16..18: OP_SHL, OP_SHR, OP_SAR
+        w.case_shift OP_SHL, 0x86           ; i64.shl
+        w.case_shift OP_SHR, 0x88           ; i64.shr_u
+        w.case_shift OP_SAR, 0x87           ; i64.shr_s
+
+        ; 19: OP_JMP (op, target32)
+        finish
+        local.get L_PC
+        i32.load 0, 1
+        local.set L_PC
+        br OP_COUNT - OP_JMP
+
+        ; 20..27: OP_JEQ..OP_JAE
+        w.case_jcc OP_JEQ, 0x51             ; i64.eq
+        w.case_jcc OP_JNE, 0x52             ; i64.ne
+        w.case_jcc OP_JLT, 0x53             ; i64.lt_s
+        w.case_jcc OP_JGE, 0x59             ; i64.ge_s
+        w.case_jcc OP_JLE, 0x57             ; i64.le_s
+        w.case_jcc OP_JGT, 0x55             ; i64.gt_s
+        w.case_jcc OP_JB,  0x54             ; i64.lt_u
+        w.case_jcc OP_JAE, 0x5A             ; i64.ge_u
+
+        ; 28: OP_PUSH (op, s)
+        finish
+        local.get L_SP
+        i32.const 8
+        i32.sub
+        local.tee L_SP
+        w.reg_off 1
+        i64.load 3, WASM_REGS
+        i64.store 0, 0
+        w.adv 2
+        br OP_COUNT - OP_PUSH
+
+        ; 29: OP_POP (op, d)
+        finish
+        w.reg_off 1
+        local.get L_SP
+        i64.load 0, 0
+        i64.store 3, WASM_REGS
+        local.get L_SP
+        i32.const 8
+        i32.add
+        local.set L_SP
+        w.adv 2
+        br OP_COUNT - OP_POP
+
+        ; 30: OP_CALL (op, target32)
+        finish
+        local.get L_SP
+        i32.const 8
+        i32.sub
+        local.tee L_SP
+        local.get L_PC
+        i32.const 5
+        i32.add
+        i64.extend_i32_u
+        i64.store 0, 0
+        local.get L_PC
+        i32.load 0, 1
+        local.set L_PC
+        br OP_COUNT - OP_CALL
+
+        ; 31: OP_CALLR (op, r)
+        finish
+        w.reg_off 1
+        i64.load 3, WASM_REGS
+        i32.wrap_i64
+        local.set L_ADDR
+        local.get L_SP
+        i32.const 8
+        i32.sub
+        local.tee L_SP
+        local.get L_PC
+        i32.const 2
+        i32.add
+        i64.extend_i32_u
+        i64.store 0, 0
+        local.get L_ADDR
+        local.set L_PC
+        br OP_COUNT - OP_CALLR
+
+        ; 32: OP_RET (op)
+        finish
+        local.get L_SP
+        i64.load 0, 0
+        i32.wrap_i64
+        local.set L_PC
+        local.get L_SP
+        i32.const 8
+        i32.add
+        local.set L_SP
+        br OP_COUNT - OP_RET
+
+        ; 33: OP_DEV (op, slot)
+        finish
+        i32.const WASM_REGS
+        local.get L_PC
+        i32.load8_u 0, 1
+        i32.const WASM_REGS
+        i64.load 3, 0
+        i32.const WASM_REGS
+        i64.load 3, 8
+        i32.const WASM_REGS
+        i64.load 3, 16
+        w.call 0
+        i64.store 3, 0
+        w.adv 2
+        br OP_COUNT - OP_DEV
+
+        ; 34: OP_GETSP (op, d)
+        finish
+        w.reg_off 1
+        local.get L_SP
+        i64.extend_i32_u
+        i64.store 3, WASM_REGS
+        w.adv 2
+        br OP_COUNT - OP_GETSP
+
+        ; Default (invalid opcode) -> trap
+        finish
+        unreachable
+    finish                                  ; end loop
+    finish                                  ; end _start
+body_end:
+code_end:
+
+    ; Section 11: Data (1 active segment loaded at WASM_BASE)
+    section 11, (data_hdr_end - data_sec_start) + (image_end - data_start)
+data_sec_start:
+    emit 1, 1, 0                            ; 1 segment, active memory 0
+    i32.const WASM_BASE
+    finish
+    uleb image_end - data_start
+data_hdr_end:
+end
+
+; ---- Portable Lira lowering rules -> compact bytecode ----
+
+rule set d:reg, v
+    emit 1, OP_SET, d
+    emit 8, v
+end
+
+rule mov d:reg, s:reg => emit 1, OP_MOV, d, s
+
+rule lea d:reg, t
+    emit 1, OP_SET, d
+    emit 8, t
+end
+
+rule getsp d:reg => emit 1, OP_GETSP, d
+
+rule ld d:reg, [b:reg + o]
+    emit 1, OP_LD, d, b
+    emit 4, o
+end
+rule ld4 d:reg, [b:reg + o]
+    emit 1, OP_LD4, d, b
+    emit 4, o
+end
+rule ld1 d:reg, [b:reg + o]
+    emit 1, OP_LD1, d, b
+    emit 4, o
+end
+
+rule st [b:reg + o], s:reg
+    emit 1, OP_ST, s, b
+    emit 4, o
+end
+rule st4 [b:reg + o], s:reg
+    emit 1, OP_ST4, s, b
+    emit 4, o
+end
+rule st1 [b:reg + o], s:reg
+    emit 1, OP_ST1, s, b
+    emit 4, o
+end
+
+rule add d:reg, v
+    set t0, v
+    emit 1, OP_ADD, d, t0
+end
+rule add d:reg, s:reg => emit 1, OP_ADD, d, s
+rule sub d:reg, v
+    set t0, v
+    emit 1, OP_SUB, d, t0
+end
+rule sub d:reg, s:reg => emit 1, OP_SUB, d, s
+rule and d:reg, v
+    set t0, v
+    emit 1, OP_AND, d, t0
+end
+rule and d:reg, s:reg => emit 1, OP_AND, d, s
+rule or d:reg, v
+    set t0, v
+    emit 1, OP_OR, d, t0
+end
+rule or d:reg, s:reg => emit 1, OP_OR, d, s
+rule xor d:reg, v
+    set t0, v
+    emit 1, OP_XOR, d, t0
+end
+rule xor d:reg, s:reg => emit 1, OP_XOR, d, s
+rule mul d:reg, v
+    set t0, v
+    emit 1, OP_MUL, d, t0
+end
+rule mul d:reg, s:reg => emit 1, OP_MUL, d, s
+rule div d:reg, s:reg => emit 1, OP_DIV, d, s
+rule rem d:reg, s:reg => emit 1, OP_REM, d, s
+
+rule shl d:reg, n => emit 1, OP_SHL, d, n
+rule shr d:reg, n => emit 1, OP_SHR, d, n
+rule sar d:reg, n => emit 1, OP_SAR, d, n
+
+rule jmp t
+    emit 1, OP_JMP
+    emit 4, t
+end
+
+rule jeq a:reg, v, t
+    set t0, v
+    emit 1, OP_JEQ, a, t0
+    emit 4, t
+end
+rule jeq a:reg, b:reg, t
+    emit 1, OP_JEQ, a, b
+    emit 4, t
+end
+rule jne a:reg, v, t
+    set t0, v
+    emit 1, OP_JNE, a, t0
+    emit 4, t
+end
+rule jne a:reg, b:reg, t
+    emit 1, OP_JNE, a, b
+    emit 4, t
+end
+rule jlt a:reg, v, t
+    set t0, v
+    emit 1, OP_JLT, a, t0
+    emit 4, t
+end
+rule jlt a:reg, b:reg, t
+    emit 1, OP_JLT, a, b
+    emit 4, t
+end
+rule jge a:reg, v, t
+    set t0, v
+    emit 1, OP_JGE, a, t0
+    emit 4, t
+end
+rule jge a:reg, b:reg, t
+    emit 1, OP_JGE, a, b
+    emit 4, t
+end
+rule jle a:reg, v, t
+    set t0, v
+    emit 1, OP_JLE, a, t0
+    emit 4, t
+end
+rule jle a:reg, b:reg, t
+    emit 1, OP_JLE, a, b
+    emit 4, t
+end
+rule jgt a:reg, v, t
+    set t0, v
+    emit 1, OP_JGT, a, t0
+    emit 4, t
+end
+rule jgt a:reg, b:reg, t
+    emit 1, OP_JGT, a, b
+    emit 4, t
+end
+rule jb a:reg, v, t
+    set t0, v
+    emit 1, OP_JB, a, t0
+    emit 4, t
+end
+rule jb a:reg, b:reg, t
+    emit 1, OP_JB, a, b
+    emit 4, t
+end
+rule jae a:reg, v, t
+    set t0, v
+    emit 1, OP_JAE, a, t0
+    emit 4, t
+end
+rule jae a:reg, b:reg, t
+    emit 1, OP_JAE, a, b
+    emit 4, t
+end
+
+rule push s:reg => emit 1, OP_PUSH, s
+rule pop  d:reg => emit 1, OP_POP,  d
+
+rule begin
+end
+rule return => emit 1, OP_RET
+
+rule call t
+    emit 1, OP_CALL
+    emit 4, t
+end
+rule callr r:reg => emit 1, OP_CALLR, r
+
+rule dev n => emit 1, OP_DEV, n
