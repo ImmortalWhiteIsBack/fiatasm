@@ -410,7 +410,9 @@ Any word is allowed. These have agreed meanings:
 
 `fiat --provenance-note` embeds the same deterministic JSON record as a non-alloc `SHT_NOTE` section named `.note.fiat.provenance` (`Elf64_Nhdr` owner `"FIAT"`, `n_type = 1`) inside an ELF64 output without altering any `PT_LOAD` segment or virtual address. It is strictly opt-in.
 
-So any byte can be followed to the source line, the rule, and the page of the manual it came from. `spikes/observe.py` checks that the ranges cover the output with no gap or overlap. **Implemented in `seed/fiat0.c`.** Opt-in embedding in the binary as a note section, and DWARF: milestone M5.
+`fiat --dwarf` embeds DWARF v4 `.debug_line`, `.debug_abbrev`, and `.debug_info` sections derived from settled top-level cell addresses and source locations, so `readelf --debug-dump=decodedline`, `addr2line`, and debuggers map machine addresses back to `.fi` source lines. It is strictly opt-in.
+
+So any byte can be followed to the source line, the rule, and the page of the manual it came from. `spikes/observe.py` checks that the ranges cover the output with no gap or overlap. **Implemented in `seed/fiat0.c`.**
 
 ## 14. Disassembly: rules run backwards
 

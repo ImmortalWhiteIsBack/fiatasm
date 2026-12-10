@@ -9,6 +9,7 @@
  *   --why QUERY       explain 0xADDR, path:LINE, or NAME from trace (SPEC 11)
  *   --provenance FILE write deterministic JSON provenance (SPEC 13.1)
  *   --provenance-note embed deterministic provenance as .note.fiat.provenance in ELF64 output
+ *   --dwarf           embed DWARF v4 .debug_line/.debug_info/.debug_abbrev in ELF64 output
  *   --coverage        report overlay rule hit counts and @for staleness (SPEC 12)
  *   --names FILE      write decreed names (name value k cls)
  *   --probe LIB.fi    interactive single-statement probe for tools/dis.py
@@ -1486,13 +1487,75 @@ static void put_shdr(Buf *b, uint32_t name, uint32_t typ, uint64_t flags, uint64
   wr64le(h + 48, align); wr64le(h + 56, entsz);
   put(b, h, 64);
 }
-static void append_elf_provenance_note(const char *root, char **overs, int novers) {
+static void append_elf_section(const char *sec_name, uint32_t sh_type, uint64_t sh_align,
+                               const void *data, size_t data_n) {
   if (out.n < 64 || memcmp(out.d, "\x7f""ELF\x02\x01\x01", 7) != 0)
-    die((Where){0, 0}, "--provenance-note requires an ELF64 little-endian output");
+    die((Where){0, 0}, "ELF section embedding requires an ELF64 little-endian output");
+
+  const unsigned char *eh = (const unsigned char *)out.d;
+  uint64_t shoff = rd64le(eh + 40);
+  uint16_t shent = rd16le(eh + 58);
+  uint16_t shnum = rd16le(eh + 60);
+  uint16_t shstr = rd16le(eh + 62);
+
+  size_t align_mask = sh_align > 1 ? (size_t)(sh_align - 1) : 0;
+  while (out.n & align_mask) putc_(&out, 0);
+  uint64_t sec_off = (uint64_t)out.n;
+  if (data_n) put(&out, data, data_n);
+  uint64_t sec_sz = (uint64_t)data_n;
+  size_t sec_name_len = strlen(sec_name) + 1;
+
+  if (shoff != 0 && shent == 64 && shnum > 0 && shstr < shnum &&
+      shoff + (uint64_t)shnum * 64 <= (uint64_t)out.n) {
+    const unsigned char *shstr_hdr = (const unsigned char *)out.d + shoff + (uint64_t)shstr * 64;
+    uint64_t old_str_off = rd64le(shstr_hdr + 24);
+    uint64_t old_str_sz  = rd64le(shstr_hdr + 32);
+    uint64_t new_str_off = (uint64_t)out.n;
+    char *old_str_copy = malloc((size_t)old_str_sz + 1);
+    memcpy(old_str_copy, out.d + old_str_off, (size_t)old_str_sz);
+    put(&out, old_str_copy, (size_t)old_str_sz);
+    free(old_str_copy);
+    uint32_t sec_name_idx = (uint32_t)old_str_sz;
+    put(&out, sec_name, sec_name_len);
+    uint64_t new_str_sz = (uint64_t)out.n - new_str_off;
+
+    while (out.n & 7) putc_(&out, 0);
+    uint64_t new_shoff = (uint64_t)out.n;
+    char *old_sh = malloc((size_t)shnum * 64);
+    memcpy(old_sh, out.d + shoff, (size_t)shnum * 64);
+    wr64le((unsigned char *)old_sh + (size_t)shstr * 64 + 24, new_str_off);
+    wr64le((unsigned char *)old_sh + (size_t)shstr * 64 + 32, new_str_sz);
+    put(&out, old_sh, (size_t)shnum * 64);
+    free(old_sh);
+    put_shdr(&out, sec_name_idx, sh_type, 0, 0, sec_off, sec_sz, 0, 0, sh_align, 0);
+
+    unsigned char *ehw = (unsigned char *)out.d;
+    wr64le(ehw + 40, new_shoff);
+    wr16le(ehw + 60, (uint16_t)(shnum + 1));
+  } else {
+    uint64_t str_off = (uint64_t)out.n;
+    putc_(&out, 0);
+    put(&out, sec_name, sec_name_len);
+    uint32_t shstr_name_idx = (uint32_t)(1 + sec_name_len);
+    put(&out, ".shstrtab\0", 10);
+    uint64_t str_sz = (uint64_t)out.n - str_off;
+
+    while (out.n & 7) putc_(&out, 0);
+    uint64_t new_shoff = (uint64_t)out.n;
+    put_shdr(&out, 0,              0,       0, 0, 0,       0,      0, 0, 0,        0);
+    put_shdr(&out, 1,              sh_type, 0, 0, sec_off, sec_sz, 0, 0, sh_align, 0);
+    put_shdr(&out, shstr_name_idx, 3,       0, 0, str_off, str_sz, 0, 0, 1,        0);
+
+    unsigned char *ehw = (unsigned char *)out.d;
+    wr64le(ehw + 40, new_shoff);
+    wr16le(ehw + 58, 64);
+    wr16le(ehw + 60, 3);
+    wr16le(ehw + 62, 2);
+  }
+}
+static void append_elf_provenance_note(const char *root, char **overs, int novers) {
   Buf prov = {0};
   build_provenance_json(&prov, root, overs, novers);
-
-  /* Build Elf64_Nhdr + "FIAT\0" (padded to 4) + JSON desc (padded to 4) */
   Buf note = {0};
   unsigned char nhdr[12];
   wr32le(nhdr + 0, 5);                   /* n_namesz: "FIAT\0" */
@@ -1504,67 +1567,156 @@ static void append_elf_provenance_note(const char *root, char **overs, int nover
   size_t pad = (4 - (prov.n & 3)) & 3;
   if (pad) put(&note, "\0\0\0", pad);
   free(prov.d);
-
-  static const char sec_name[] = ".note.fiat.provenance";
-  const unsigned char *eh = (const unsigned char *)out.d;
-  uint64_t shoff = rd64le(eh + 40);
-  uint16_t shent = rd16le(eh + 58);
-  uint16_t shnum = rd16le(eh + 60);
-  uint16_t shstr = rd16le(eh + 62);
-
-  /* Pad out to 4-byte boundary and append note payload */
-  while (out.n & 3) putc_(&out, 0);
-  uint64_t note_off = (uint64_t)out.n;
-  put(&out, note.d, note.n);
-  uint64_t note_sz = (uint64_t)note.n;
+  append_elf_section(".note.fiat.provenance", 7, 4, note.d, note.n);
   free(note.d);
-
-  if (shoff != 0 && shent == 64 && shnum > 0 && shstr < shnum &&
-      shoff + (uint64_t)shnum * 64 <= (uint64_t)out.n) {
-    /* Copy existing .shstrtab + append new section name */
-    const unsigned char *shstr_hdr = (const unsigned char *)out.d + shoff + (uint64_t)shstr * 64;
-    uint64_t old_str_off = rd64le(shstr_hdr + 24);
-    uint64_t old_str_sz  = rd64le(shstr_hdr + 32);
-    uint64_t new_str_off = (uint64_t)out.n;
-    char *old_str_copy = malloc((size_t)old_str_sz + 1);
-    memcpy(old_str_copy, out.d + old_str_off, (size_t)old_str_sz);
-    put(&out, old_str_copy, (size_t)old_str_sz);
-    free(old_str_copy);
-    uint32_t note_name_idx = (uint32_t)old_str_sz;
-    put(&out, sec_name, sizeof sec_name);
-    uint64_t new_str_sz = (uint64_t)out.n - new_str_off;
-
-    /* Copy existing section headers (updating .shstrtab) + append SHT_NOTE */
-    while (out.n & 7) putc_(&out, 0);
-    uint64_t new_shoff = (uint64_t)out.n;
-    char *old_sh = malloc((size_t)shnum * 64);
-    memcpy(old_sh, out.d + shoff, (size_t)shnum * 64);
-    wr64le((unsigned char *)old_sh + (size_t)shstr * 64 + 24, new_str_off);
-    wr64le((unsigned char *)old_sh + (size_t)shstr * 64 + 32, new_str_sz);
-    put(&out, old_sh, (size_t)shnum * 64);
-    free(old_sh);
-    put_shdr(&out, note_name_idx, 7, 0, 0, note_off, note_sz, 0, 0, 4, 0);
-
-    unsigned char *ehw = (unsigned char *)out.d;
-    wr64le(ehw + 40, new_shoff);
-    wr16le(ehw + 60, (uint16_t)(shnum + 1));
-  } else {
-    /* Minimal section table: [0] NULL, [1] .note.fiat.provenance, [2] .shstrtab */
-    uint64_t str_off = (uint64_t)out.n;
-    put(&out, "\0.note.fiat.provenance\0.shstrtab\0", 33);
-    uint64_t str_sz = 33;
-    while (out.n & 7) putc_(&out, 0);
-    uint64_t new_shoff = (uint64_t)out.n;
-    put_shdr(&out, 0,  0, 0, 0, 0,        0,       0, 0, 0, 0);
-    put_shdr(&out, 1,  7, 0, 0, note_off, note_sz, 0, 0, 4, 0);
-    put_shdr(&out, 23, 3, 0, 0, str_off,  str_sz,  0, 0, 1, 0);
-
-    unsigned char *ehw = (unsigned char *)out.d;
-    wr64le(ehw + 40, new_shoff);
-    wr16le(ehw + 58, 64);
-    wr16le(ehw + 60, 3);
-    wr16le(ehw + 62, 2);
+}
+static void put_uleb(Buf *b, uint64_t v) {
+  do {
+    unsigned char byte = (unsigned char)(v & 0x7f);
+    v >>= 7;
+    if (v) byte |= 0x80;
+    putc_(b, (char)byte);
+  } while (v);
+}
+static void put_sleb(Buf *b, int64_t v) {
+  int more = 1;
+  while (more) {
+    unsigned char byte = (unsigned char)(v & 0x7f);
+    v >>= 7;
+    if ((v == 0 && !(byte & 0x40)) || (v == -1 && (byte & 0x40))) more = 0;
+    else byte |= 0x80;
+    putc_(b, (char)byte);
   }
+}
+static void append_elf_dwarf(const char *root) {
+  /* Collect unique source files and top-level byte-emitting events from settled round */
+  const char **files = 0; int nfiles = 0, fcap = 0;
+  typedef struct { uint64_t at; uint64_t sz; int fidx; int line; } DRow;
+  DRow *rows = 0; int nrows = 0, rcap = 0;
+  uint64_t low_pc = UINT64_MAX, high_pc = 0;
+
+  for (int i = 0; i < nevents; i++) {
+    Event *e = &events[i];
+    if (e->round != round_ || e->parent != 0 || e->size <= 0) continue;
+    if (!e->w.file || e->w.line <= 0) continue;
+    int fidx = -1;
+    for (int j = 0; j < nfiles; j++) if (!strcmp(files[j], e->w.file)) { fidx = j + 1; break; }
+    if (fidx < 0) {
+      if (nfiles == fcap) files = realloc(files, sizeof(const char *) * (size_t)(fcap = fcap * 2 + 8));
+      files[nfiles++] = e->w.file;
+      fidx = nfiles;
+    }
+    if (nrows == rcap) rows = realloc(rows, sizeof(DRow) * (size_t)(rcap = rcap * 2 + 32));
+    uint64_t at = (uint64_t)e->at, sz = (uint64_t)e->size;
+    rows[nrows++] = (DRow){at, sz, fidx, e->w.line};
+    if (at < low_pc) low_pc = at;
+    if (at + sz > high_pc) high_pc = at + sz;
+  }
+  if (nrows == 0) { free(files); free(rows); return; }
+
+  /* Build DWARF v4 .debug_line header body (after unit_length + version + header_length) */
+  Buf hdr = {0};
+  static const unsigned char std_ops[12] = {0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1};
+  putc_(&hdr, 1);                        /* minimum_instruction_length */
+  putc_(&hdr, 1);                        /* maximum_operations_per_instruction (DWARF v4) */
+  putc_(&hdr, 1);                        /* default_is_stmt */
+  putc_(&hdr, (char)-5);                 /* line_base */
+  putc_(&hdr, 14);                       /* line_range */
+  putc_(&hdr, 13);                       /* opcode_base */
+  put(&hdr, std_ops, 12);                /* standard_opcode_lengths */
+  putc_(&hdr, 0);                        /* include_directories (empty) */
+  for (int i = 0; i < nfiles; i++) {
+    put(&hdr, files[i], strlen(files[i]) + 1);
+    put_uleb(&hdr, 0);                   /* dir_index */
+    put_uleb(&hdr, 0);                   /* mtime */
+    put_uleb(&hdr, 0);                   /* size */
+  }
+  putc_(&hdr, 0);                        /* end of file_names */
+
+  /* Build line number program */
+  Buf prog = {0};
+  uint64_t cur_addr = 0, end_addr = 0;
+  int cur_file = 1, cur_line = 1, have_seq = 0;
+  for (int i = 0; i < nrows; i++) {
+    DRow r = rows[i];
+    if (!have_seq || r.at < cur_addr) {
+      if (have_seq) {
+        if (end_addr > cur_addr) { putc_(&prog, 2); put_uleb(&prog, end_addr - cur_addr); }
+        put(&prog, "\x00\x01\x01", 3);   /* DW_LNE_end_sequence */
+      }
+      unsigned char set_addr[11] = {0, 9, 2};
+      wr64le(set_addr + 3, r.at);
+      put(&prog, set_addr, 11);          /* DW_LNE_set_address */
+      cur_addr = r.at; cur_file = 1; cur_line = 1; have_seq = 1;
+    } else if (r.at > cur_addr) {
+      putc_(&prog, 2);                   /* DW_LNS_advance_pc */
+      put_uleb(&prog, r.at - cur_addr);
+      cur_addr = r.at;
+    }
+    if (r.fidx != cur_file) {
+      putc_(&prog, 4);                   /* DW_LNS_set_file */
+      put_uleb(&prog, (uint64_t)r.fidx);
+      cur_file = r.fidx;
+    }
+    if (r.line != cur_line) {
+      putc_(&prog, 3);                   /* DW_LNS_advance_line */
+      put_sleb(&prog, (int64_t)r.line - (int64_t)cur_line);
+      cur_line = r.line;
+    }
+    putc_(&prog, 1);                     /* DW_LNS_copy */
+    if (r.at + r.sz > end_addr) end_addr = r.at + r.sz;
+  }
+  if (have_seq) {
+    if (end_addr > cur_addr) { putc_(&prog, 2); put_uleb(&prog, end_addr - cur_addr); }
+    put(&prog, "\x00\x01\x01", 3);       /* DW_LNE_end_sequence */
+  }
+
+  /* Assemble complete .debug_line */
+  Buf dline = {0};
+  unsigned char lpre[10];
+  wr32le(lpre + 0, (uint32_t)(2 + 4 + hdr.n + prog.n)); /* unit_length */
+  wr16le(lpre + 4, 4);                                  /* version = 4 */
+  wr32le(lpre + 6, (uint32_t)hdr.n);                    /* header_length */
+  put(&dline, lpre, 10);
+  put(&dline, hdr.d, hdr.n);
+  put(&dline, prog.d, prog.n);
+  free(hdr.d); free(prog.d);
+
+  /* Minimal .debug_abbrev for one DW_TAG_compile_unit (required by addr2line/gdb) */
+  static const unsigned char dabbrev[] = {
+    1, 0x11, 0x00,                       /* abbrev 1: DW_TAG_compile_unit, DW_CHILDREN_no */
+    0x03, 0x08,                          /* DW_AT_name,      DW_FORM_string */
+    0x11, 0x01,                          /* DW_AT_low_pc,    DW_FORM_addr */
+    0x12, 0x07,                          /* DW_AT_high_pc,   DW_FORM_data8 (length) */
+    0x10, 0x17,                          /* DW_AT_stmt_list, DW_FORM_sec_offset */
+    0x00, 0x00,                          /* end of attributes */
+    0x00                                 /* end of abbrev table */
+  };
+
+  /* Minimal .debug_info CU pointing DW_AT_stmt_list = 0 into .debug_line */
+  Buf dbody = {0};
+  putc_(&dbody, 1);                      /* abbrev code 1 */
+  put(&dbody, root, strlen(root) + 1);   /* DW_AT_name */
+  unsigned char pcs[20];
+  wr64le(pcs + 0, low_pc);               /* DW_AT_low_pc */
+  wr64le(pcs + 8, high_pc - low_pc);     /* DW_AT_high_pc (offset from low_pc) */
+  wr32le(pcs + 16, 0);                   /* DW_AT_stmt_list = 0 */
+  put(&dbody, pcs, 20);
+
+  Buf dinfo = {0};
+  unsigned char ipre[11];
+  wr32le(ipre + 0, (uint32_t)(2 + 4 + 1 + dbody.n)); /* unit_length */
+  wr16le(ipre + 4, 4);                               /* version = 4 */
+  wr32le(ipre + 6, 0);                               /* debug_abbrev_offset */
+  ipre[10] = 8;                                      /* address_size = 8 */
+  put(&dinfo, ipre, 11);
+  put(&dinfo, dbody.d, dbody.n);
+  free(dbody.d);
+
+  append_elf_section(".debug_line",   1, 1, dline.d, dline.n);
+  append_elf_section(".debug_abbrev", 1, 1, dabbrev, sizeof dabbrev);
+  append_elf_section(".debug_info",   1, 1, dinfo.d, dinfo.n);
+  free(dline.d); free(dinfo.d); free(files); free(rows);
 }
 static int rule_id_live(const char *id) {
   for (int b = 0; b < 1 << 14; b++)
@@ -1718,7 +1870,7 @@ int main(int argc, char **argv) {
     {&o_arrow,"=>"},{&o_bar,"|"},{&o_colon,":"},{&o_comma,","},{&o_lb,"["},{&o_rb,"]"},{&o_lp,"("},{&o_rp,")"},{&o_dollar,"$"},{&o_eq,"="},{&o_q,"?"},{&o_at,"@"},{&o_minus,"-"},{&o_tilde,"~"},{&o_bang,"!"}};
   for (size_t i = 0; i < sizeof kw / sizeof *kw; i++) *kw[i].p = sy(kw[i].s);
 
-  int a = 1, opt_stats = 0, opt_cov = 0, opt_prov_note = 0;
+  int a = 1, opt_stats = 0, opt_cov = 0, opt_prov_note = 0, opt_dwarf = 0;
   const char *opt_trace = 0, *opt_why = 0, *opt_prov = 0, *opt_names = 0;
   char *overs[64]; int novers = 0;
   Nodes over = {0}, top = {0};
@@ -1736,12 +1888,13 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[a], "--why") && a + 1 < argc) { opt_why = argv[a + 1]; a += 2; }
     else if (!strcmp(argv[a], "--provenance") && a + 1 < argc) { opt_prov = argv[a + 1]; want_provenance = 1; a += 2; }
     else if (!strcmp(argv[a], "--provenance-note")) { opt_prov_note = 1; want_provenance = 1; a++; }
+    else if (!strcmp(argv[a], "--dwarf")) { opt_dwarf = 1; a++; }
     else if (!strcmp(argv[a], "--names") && a + 1 < argc) { opt_names = argv[a + 1]; a += 2; }
     else { fprintf(stderr, "unknown option: %s\n", argv[a]); return 2; }
   }
   if (argc - a < 2) { fputs("usage: fiat0 [OPTION...] IN.fi OUT [ARG...]\n", stderr); return 2; }
 
-  tracing = (opt_trace || opt_why || opt_prov || opt_prov_note) ? 1 : 0;
+  tracing = (opt_trace || opt_why || opt_prov || opt_prov_note || opt_dwarf) ? 1 : 0;
   if (want_provenance) {
     /* Re-record SHA-256 of any --with files parsed before --provenance flag appeared */
     for (int i = 0; i < novers; i++) { i64 n; char *d = slurp(overs[i], &n); if (d) free(d); }
@@ -1767,6 +1920,7 @@ int main(int argc, char **argv) {
 
   if (opt_prov) write_provenance(opt_prov, argv[a], overs, novers);
   if (opt_prov_note) append_elf_provenance_note(argv[a], overs, novers);
+  if (opt_dwarf) append_elf_dwarf(argv[a]);
 
   FILE *f = fopen(argv[a+1], "wb");
   if (!f || (out.n && fwrite(out.d, 1, out.n, f) != out.n) || fclose(f)) die((Where){0, 0}, "cannot write output");

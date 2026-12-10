@@ -298,7 +298,39 @@ def check_provenance_note(tmp):
     assert got == 'seg ok B\n', f'elf-seg+note output mismatch: {got!r}'
     print(f'ok  provenance-note elf-seg x64: preserved all 6 sections + .note.fiat.provenance, runs ok')
 
+def check_dwarf(tmp):
+    for arch, a2l, runner, second_off in (
+        ('x64', 'addr2line', [], 7),
+        ('a64', 'aarch64-linux-gnu-addr2line', [QA], 8),
+    ):
+        src = os.path.join(tmp, f'seg-{arch}.fi')
+        out1 = os.path.join(tmp, f'seg-{arch}-dwarf1')
+        out2 = os.path.join(tmp, f'seg-{arch}-dwarf2')
+        names = os.path.join(tmp, f'seg-{arch}-dwarf.names')
+        run([FIAT0, '--dwarf', '--provenance-note', '--names', names, src, out1])
+        run([FIAT0, '--dwarf', '--provenance-note', src, out2])
+        assert open(out1, 'rb').read() == open(out2, 'rb').read(), f'{arch}: --dwarf not deterministic'
+
+        p = subprocess.run(['readelf', '--debug-dump=decodedline', out1], capture_output=True, text=True)
+        assert p.returncode == 0 and 'Warning' not in p.stderr and 'Error' not in p.stderr, \
+            f'{arch}: readelf decodedline warnings/errors:\n{p.stderr}'
+        assert f'seg-{arch}.fi' in p.stdout, f'{arch}: decodedline missing source file'
+
+        start_addr = [int(ln.split()[1]) for ln in open(names) if ln.startswith('start ')][0]
+        # Line 11 is the first instruction after `start:` (`mov r8, counter` / `mov x9, counter`)
+        # Line 12 is the second instruction (`mov al, [r8 + 0]` / `ldrb x10, [x9 + 0]`)
+        lines = open(src).read().splitlines()
+        l1 = next(i + 1 for i, l in enumerate(lines) if 'mov r8, counter' in l or 'mov x9, counter' in l)
+        l2 = l1 + 1
+        got_a2l = run([a2l, '-e', out1, hex(start_addr), hex(start_addr + second_off)]).strip().splitlines()
+        assert got_a2l == [f'{src}:{l1}', f'{src}:{l2}'], f'{arch}: addr2line mismatch: {got_a2l} vs {[f"{src}:{l1}", f"{src}:{l2}"]}'
+
+        got_run = run(runner + [out1])
+        assert got_run == 'seg ok B\n', f'{arch}: dwarf binary output mismatch: {got_run!r}'
+        print(f'ok  dwarf {arch}: readelf decodedline clean, {a2l} resolved exact lines ({l1}, {l2}), deterministic, runs ok')
+
 with tempfile.TemporaryDirectory() as tmp:
     check_elf_seg(tmp)
     check_elf_obj(tmp)
     check_provenance_note(tmp)
+    check_dwarf(tmp)

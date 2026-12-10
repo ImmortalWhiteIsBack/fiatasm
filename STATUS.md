@@ -12,17 +12,17 @@ Single source of truth for what is true of the codebase right now. Update this f
 | M3. Both CPUs (`{x64, a64}` × `{x64, a64}`) | **done (qemu)** | All four cross-build routes `{x64, a64} × {x64, a64}` byte-identical (`make cross`); 94/94 conformance pass on both CPUs; real AArch64 hardware run still pending |
 | Post-M2. Fold `lab.py` into `fiat0.c` | **done** | `--trace`, `--why`, `--listing`, `--provenance`, `--coverage`, `--stats`, `@` annotations, `--names`, `--probe`, and `--session` cell memo folded into `seed/fiat0.c`; `seed/lab.py` retired |
 | M4. Real instruction sets | **done** | `tools/lint.py` enforces `@from` on `lib/{x64,a64,wasm}.fi`; `spikes/isa_diff.py` verifies 108 x86-64 forms and 73 AArch64 forms against `as`/`aarch64-linux-gnu-as` (0 diffs), invalid-operand rejection, and `tools/dis.py` round-trip |
-| M5. Formats (ELF segments/reloc, Mach-O, DWARF) | **Linux ELF done** | `lib/elf-seg.fi` (R/RX/RW `PT_LOAD` + real `.bss`), `lib/elf-obj.fi` (`ET_REL` `.o` linked with `gcc`/`aarch64-linux-gnu-gcc`), `--provenance-note` (`.note.fiat.provenance`), verified by `spikes/elf_check.py` (byte-identical `fiat0` vs `fiat-x64`); DWARF (`#4`) and Mach-O (`#5`) queued |
+| M5. Formats (ELF segments/reloc, DWARF, Mach-O) | **Linux ELF + DWARF done** | `lib/elf-seg.fi` (R/RX/RW `PT_LOAD` + real `.bss`), `lib/elf-obj.fi` (`ET_REL` `.o` linked with `gcc`/`aarch64-linux-gnu-gcc`), `--provenance-note`, `--dwarf` (DWARF v4 `.debug_line`/`.debug_info`/`.debug_abbrev` verified with `readelf` and `addr2line`); Mach-O (`#5`) awaits owner decision |
 | M6a. Overlays & search | pending | Parallel after M3 (`#7`) |
 | M6b. Translation & disassembly | pending | Parallel after M3 (`#8`) |
-| M6. Library (`libfiat`) | pending | Parallel after M3 (`#6`) |
+| M6. Library (`libfiat`) | **next** | Parallel after M3 (`#6`) |
 | M7. Resident engine & live trace | pending | Blocked on M6 (`#9`) |
 | M8. Network (`use`, `fiatd`) | pending | Blocked on M7 (`#10`) |
 
 ## Implementations
 
 - **`src/fiat-x64.fi` & `src/fiat-a64.fi`** (self-hosted core, portable Lira): implements `SPEC.md` §§1–6 and `--with`. 94/94 conformance tests pass on x86-64 and AArch64; self-hosts `A = B = C` at 26,912 bytes (x64) / 26,904 bytes (a64); all 4 cross-build routes byte-identical.
-- **`seed/fiat0.c`** (stage 0 bootstrap & reference CLI, C99): implements `SPEC.md` §§1–6, 10.1 (`--session` memo), 11–13 (`--trace`, `--why`, `--listing`, `--provenance`, `--provenance-note`, `--coverage`, `--stats`, `--with`, `--names`, `--probe`). 94/94 conformance tests pass; ASan/UBSan + `spikes/twins.py` (vs `build/fiat-x64`) clean.
+- **`seed/fiat0.c`** (stage 0 bootstrap & reference CLI, C99): implements `SPEC.md` §§1–6, 10.1 (`--session` memo), 11–13 (`--trace`, `--why`, `--listing`, `--provenance`, `--provenance-note`, `--dwarf`, `--coverage`, `--stats`, `--with`, `--names`, `--probe`). 94/94 conformance tests pass; ASan/UBSan + `spikes/twins.py` (vs `build/fiat-x64`) clean.
 - `seed/lab.py` has been retired; `seed/fiat0.c` and `src/fiat-*.fi` are the two independent implementations.
 
 ## Libraries
@@ -39,4 +39,4 @@ Single source of truth for what is true of the codebase right now. Update this f
 
 - AArch64 execution is verified under `qemu-aarch64-static` only; real AArch64 Linux hardware verification (`#1`) is still pending.
 - Device slots 7 (`dir`, `#6`) and 8 (`trace`, `src/trace.fi`, `#9`) are specified in `SPEC.md` §8 and `include/fiat.h` but not yet wired in `lib/linux.fi` / `src/`.
-- DWARF line/symbol info (`#4`) and Mach-O (`#5`, `status:needs-decision`) remain queued under M5.
+- Mach-O (`#5`, `status:needs-decision`) remains queued under M5 pending owner decision.
