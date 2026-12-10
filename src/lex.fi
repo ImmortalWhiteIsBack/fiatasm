@@ -611,7 +611,11 @@ load_file:
     mov r0, s0
     mov r1, ctx
     add r1, 192                             ; temp slot for file length
-    call slurp_file
+    if known(repl_build[0])
+        call repl_slurp
+    else
+        call slurp_file
+    end
     jne r0, 0, .read_ok
     set r0, 0
     set r1, 0

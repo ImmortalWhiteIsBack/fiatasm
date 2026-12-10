@@ -780,6 +780,9 @@ parse_blocks:
     set r1, NODE_RULE
     st [r0 + NODE_K], r1
     st [r0 + NODE_PTR], r5
+    if known(repl_build[0])
+        repl.rule.end
+    end
     ld r1, [s3 + LINE_FILE]
     st [r0 + NODE_FILE], r1
     ld r1, [s3 + LINE_NUM]
@@ -1156,6 +1159,9 @@ parse_blocks:
     set r1, NODE_SHAPE
     st [r0 + NODE_K], r1
     st [r0 + NODE_PTR], r6
+    if known(repl_build[0])
+        repl.rule.end
+    end
     ld r1, [s3 + LINE_FILE]
     st [r0 + NODE_FILE], r1
     ld r1, [s3 + LINE_NUM]

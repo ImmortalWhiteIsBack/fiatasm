@@ -1,0 +1,1041 @@
+; repl-terminal.fi – Color and line editing for Fiat's terminal REPL.
+;
+; Layer: portable Lira over the host's POSIX terminal adapter. The editor
+; uses byte offsets, restores termios before dispatch and keeps 32 prior
+; lines. Pipes use plain input/output. All functions preserve s0..s4.
+
+let repl_line = repl_state + RP_LINE
+
+; repl_terminal_init() – select plain, editable or truecolor terminal mode.
+repl_terminal_init:
+    begin
+    push s0
+    lea s0, repl_state
+    set r0, 0
+    call repl_isatty
+    jeq r0, 0, .done
+    set r0, 1
+    call repl_isatty
+    jeq r0, 0, .done
+    set r0, 0
+    lea r1, repl_state + RP_ORIG_TERM
+    call repl_tcgetattr
+    jne r0, 0, .done
+    lea r0, repl_env_term
+    call repl_getenv
+    jeq r0, 0, .plain
+    lea r1, repl_env_dumb
+    call cstr_eq
+    jne r0, 0, .done
+.plain:
+    lea r0, repl_state + RP_RAW_TERM
+    lea r1, repl_state + RP_ORIG_TERM
+    set r2, 72
+    call mem_copy
+    ld r0, [s0 + RP_RAW_TERM + 24]
+    and r0, ~(0x100 | 8 | 0x400 | 0x80 | 0x10) ; ICANON/ECHO/IEXTEN/ISIG/ECHONL
+    st [s0 + RP_RAW_TERM + 24], r0
+    set r0, 1
+    st1 [s0 + RP_RAW_TERM + 48], r0         ; VMIN
+    st [s0 + RP_TTY], r0
+    set r0, 0
+    st1 [s0 + RP_RAW_TERM + 49], r0         ; VTIME
+    lea r0, repl_env_no_color
+    call repl_getenv
+    jne r0, 0, .done
+    set r0, 2
+    st [s0 + RP_TTY], r0
+.done:
+    pop s0
+    return
+
+; repl_readline(dst=r0) -> r0 (byte count or -1 at EOF).
+repl_readline:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0
+    set s1, 0                             ; length
+    set s2, 0                             ; cursor
+    set s3, 0                             ; history depth
+    lea s4, repl_state
+    ld r0, [s4 + RP_TTY]
+    jeq r0, 0, .batch
+    set r0, 0
+    set r1, 0                             ; TCSANOW
+    lea r2, repl_state + RP_RAW_TERM
+    call repl_tcsetattr
+    jne r0, 0, .batch
+    call repl_columns
+    st [s4 + RP_COLS], r0
+    lea r0, repl_paste_enable
+    call repl_puts
+.redraw:
+    mov r0, s0
+    mov r1, s1
+    mov r2, s2
+    call repl_redraw
+.key:
+    call repl_read_byte
+    jlt r0, 0, .eof
+    jeq r0, 10, .newline
+    jeq r0, 13, .newline
+    jeq r0, 27, .escape
+    jeq r0, 3, .interrupt                 ; Ctrl-C
+    jeq r0, 4, .ctrl_d
+    jeq r0, 1, .home
+    jeq r0, 5, .end
+    jeq r0, 21, .clear
+    jeq r0, 23, .word_delete
+    jeq r0, 20, .panels                     ; Ctrl-T
+    jeq r0, 127, .backspace
+    jeq r0, 8, .backspace
+    jeq r0, 9, .tab
+    jb r0, 32, .key
+    jae s1, REPL_LINE - 1, .key
+.insert:
+    mov r1, s1
+.shift_right:
+    jle r1, s2, .store
+    mov r2, s0
+    add r2, r1
+    ld1 r3, [r2 + -1]
+    st1 [r2 + 0], r3
+    sub r1, 1
+    jmp .shift_right
+.store:
+    mov r1, s0
+    add r1, s2
+    st1 [r1 + 0], r0
+    add s1, 1
+    add s2, 1
+    jmp .redraw
+.tab:
+    ld r0, [s4 + RP_PASTE]
+    jne r0, 0, .tab_space
+    mov r0, s0
+    add r0, s1
+    set r1, 0
+    st1 [r0 + 0], r1
+    mov r0, s0
+    mov r1, s1
+    mov r2, s2
+    call repl_complete_at_cursor
+    jlt r0, 0, .tab_space
+    mov s1, r0
+    mov s2, r1
+    jmp .redraw
+.tab_space:
+    jae s1, REPL_LINE - 1, .key
+    set r0, ' '
+    jmp .insert
+.escape:
+    call repl_read_byte
+    jne r0, '[', .key
+    call repl_read_byte
+    jeq r0, 'A', .older
+    jeq r0, 'B', .newer
+    jeq r0, 'C', .right
+    jeq r0, 'D', .left
+    jeq r0, 'H', .home
+    jeq r0, 'F', .end
+    jeq r0, '3', .delete_escape
+    jeq r0, '2', .paste_escape
+    jeq r0, '5', .page_up
+    jeq r0, '6', .page_down
+    jmp .key
+.delete_escape:
+    call repl_read_byte
+    jne r0, '~', .key
+    jmp .delete
+.page_up:
+    call repl_read_byte
+    jne r0, '~', .key
+    set r0, -32
+    jmp .panel_scroll
+.page_down:
+    call repl_read_byte
+    jne r0, '~', .key
+    set r0, 32
+.panel_scroll:
+    call repl_panels_scroll
+    jmp .redraw
+.paste_escape:
+    call repl_read_byte
+    jne r0, '0', .key
+    call repl_read_byte
+    jeq r0, '0', .paste_start
+    jne r0, '1', .key
+    call repl_read_byte
+    jne r0, '~', .key
+    set r0, 0
+    st [s4 + RP_PASTE], r0
+    jeq s1, 0, .redraw
+    jmp .paste_line
+.paste_start:
+    call repl_read_byte
+    jne r0, '~', .key
+    set r0, 1
+    st [s4 + RP_MULTI], r0
+    st [s4 + RP_PASTE], r0
+    jmp .redraw
+.left:
+    jeq s2, 0, .key
+    sub s2, 1
+    jmp .redraw
+.right:
+    jae s2, s1, .key
+    add s2, 1
+    jmp .redraw
+.home:
+    set s2, 0
+    jmp .redraw
+.end:
+    mov s2, s1
+    jmp .redraw
+.clear:
+    set s1, 0
+    set s2, 0
+    jmp .redraw
+.panels:
+    lea r0, str_empty
+    call repl_panels_command
+    call repl_panels_refresh
+    jmp .redraw
+.backspace:
+    jeq s2, 0, .key
+    sub s2, 1
+    jmp .delete
+.word_delete:
+    jeq s2, 0, .key
+    mov r5, s2
+    mov r1, s0
+    add r1, s2
+.trim_space:
+    jeq s2, 0, .cut_word
+    ld1 r2, [r1 + -1]
+    jne r2, ' ', .trim_word
+    sub r1, 1
+    sub s2, 1
+    jmp .trim_space
+.trim_word:
+    jeq s2, 0, .cut_word
+    ld1 r2, [r1 + -1]
+    jeq r2, ' ', .cut_word
+    sub r1, 1
+    sub s2, 1
+    jmp .trim_word
+.cut_word:
+    mov r1, s2
+    mov r0, r5
+    jmp .shift_left
+.ctrl_d:
+    jeq s1, 0, .eof
+.delete:
+    jae s2, s1, .key
+    mov r1, s2
+    mov r0, s2
+    add r0, 1
+.shift_left:
+    jae r0, s1, .shorten
+    mov r2, s0
+    add r2, r0
+    ld1 r3, [r2 + 0]
+    mov r2, s0
+    add r2, r1
+    st1 [r2 + 0], r3
+    add r0, 1
+    add r1, 1
+    jmp .shift_left
+.shorten:
+    mov s1, r1
+    jmp .redraw
+.older:
+    ld r0, [s4 + RP_HIST_COUNT]
+    jae s3, r0, .key
+    jne s3, 0, .old_slot
+    mov r0, s0
+    add r0, s1
+    set r2, 0
+    st1 [r0 + 0], r2
+    lea r0, repl_state + RP_HIST_DRAFT
+    mov r1, s0
+    mov r2, s1
+    add r2, 1
+    call mem_copy
+.old_slot:
+    add s3, 1
+    jmp .history
+.newer:
+    jeq s3, 0, .key
+    sub s3, 1
+    jne s3, 0, .history
+    lea r1, repl_state + RP_HIST_DRAFT
+    jmp .restore
+.history:
+    ld r0, [s4 + RP_HIST_NEXT]
+    sub r0, s3
+    and r0, REPL_HISTORY - 1
+    mul r0, REPL_LINE
+    ld r1, [s4 + RP_HISTORY]
+    add r1, r0
+.restore:
+    mov r0, s0
+    set r2, REPL_LINE
+    call mem_copy
+    mov r0, s0
+    call cstr_len
+    mov s1, r0
+    mov s2, r0
+    jmp .redraw
+.newline:
+    ld r0, [s4 + RP_PASTE]
+    jeq r0, 0, .accept
+.paste_line:
+    mov r0, s0
+    add r0, s1
+    set r1, 0
+    st1 [r0 + 0], r1
+    mov r0, s0
+    call repl_pending_line
+    lea r0, str_nl
+    call repl_puts
+    set s1, 0
+    set s2, 0
+    jmp .redraw
+.accept:
+    jeq s1, s2, .save
+    mov r0, s0
+    mov r1, s1
+    mov r2, s1
+    call repl_redraw
+.save:
+    mov r0, s0
+    add r0, s1
+    set r1, 0
+    st1 [r0 + 0], r1
+    jeq s1, 0, .tty_done
+    ld r0, [s4 + RP_HIST_NEXT]
+    mov r1, r0
+    add r1, 1
+    and r1, REPL_HISTORY - 1
+    st [s4 + RP_HIST_NEXT], r1
+    mul r0, REPL_LINE
+    ld r1, [s4 + RP_HISTORY]
+    add r0, r1
+    mov r1, s0
+    mov r2, s1
+    add r2, 1
+    call mem_copy
+    ld r0, [s4 + RP_HIST_COUNT]
+    jae r0, REPL_HISTORY, .tty_done
+    add r0, 1
+    st [s4 + RP_HIST_COUNT], r0
+    jmp .tty_done
+.interrupt:
+    set s1, 0
+    st [s4 + RP_PENDING + BUF_LEN], s1
+    st [s4 + RP_MULTI], s1
+    jmp .tty_done
+.eof:
+    set s1, -1
+.tty_done:
+    set r0, 0
+    st [s4 + RP_PASTE], r0
+    lea r0, repl_terminal_end
+    call repl_puts
+    set r0, 0
+    set r1, 0
+    lea r2, repl_state + RP_ORIG_TERM
+    call repl_tcsetattr
+    jmp .done
+.batch:
+    call repl_read_byte
+    jlt r0, 0, .batch_eof
+    jeq r0, 10, .batch_end
+    jeq r0, 13, .batch
+    jeq r0, 0, .overflow
+    jae s1, REPL_LINE - 1, .overflow
+    mov r1, s0
+    add r1, s1
+    st1 [r1 + 0], r0
+    add s1, 1
+    jmp .batch
+.overflow:
+    call repl_read_byte
+    jlt r0, 0, .too_long
+    jne r0, 10, .overflow
+.too_long:
+    lea r0, repl_msg_long
+    call write_cstr_err
+    set s1, 0
+    jmp .batch_end
+.batch_eof:
+    jne s1, 0, .batch_end
+    set s1, -1
+    jmp .done
+.batch_end:
+    mov r0, s0
+    add r0, s1
+    set r1, 0
+    st1 [r0 + 0], r1
+.done:
+    mov r0, s1
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_read_byte() -> r0 (byte or -1 on EOF/error).
+repl_read_byte:
+    begin
+    set r0, 0
+    mov r1, ctx
+    add r1, 160
+    set r2, 1
+    dev DEV_READ
+    jne r0, 1, .eof
+    ld1 r0, [ctx + 160]
+    return
+.eof:
+    set r0, -1
+    return
+
+; repl_accent(ansi=r0) – emit color only in truecolor mode.
+repl_accent:
+    begin
+    lea r1, repl_state
+    ld r1, [r1 + RP_TTY]
+    jne r1, 2, .done
+    call repl_puts
+.done:
+    return
+
+; repl_banner() – show the terminal title and entry points.
+repl_banner:
+    begin
+    lea r0, repl_color_violet
+    call repl_accent
+    lea r0, repl_banner_title
+    call repl_puts
+    lea r0, repl_color_muted
+    call repl_accent
+    lea r0, repl_banner_hint
+    call repl_puts
+    lea r0, repl_color_reset
+    call repl_accent
+    return
+
+; repl_redraw(text=r0, len=r1, cursor=r2) – draw a horizontally scrolled line.
+repl_redraw:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0
+    mov s1, r1
+    mov s2, r2
+    lea s3, repl_state
+    ld s4, [s3 + RP_COLS]
+    sub s4, 9
+    lea r0, repl_terminal_clear
+    call repl_puts
+    ld r0, [s3 + RP_TTY]
+    jne r0, 2, .prompt
+    lea r0, repl_color_cyan
+    call repl_puts
+.prompt:
+    lea r0, repl_prompt
+    ld r1, [s3 + RP_MULTI]
+    jeq r1, 0, .print
+    lea r0, repl_continuation
+.print:
+    call repl_puts
+    lea r0, repl_color_reset
+    call repl_puts
+    set r0, 0
+    jle s2, s4, .scroll
+    mov r0, s2
+    sub r0, s4
+.scroll:
+    add s0, r0
+    sub s1, r0
+    sub s2, r0
+    jle s1, s4, .clip
+    mov s1, s4
+.clip:
+    ld r0, [s3 + RP_TTY]
+    jne r0, 2, .plain
+    mov r0, s0
+    mov r1, s1
+    call repl_highlight
+    jmp .cursor
+.plain:
+    set r0, 1
+    mov r1, s0
+    mov r2, s1
+    dev DEV_WRITE
+.cursor:
+    ; CSI n G sets the absolute one-based terminal column.
+    mov r0, s2
+    add r0, 8
+    mov r1, ctx
+    add r1, 160
+    set r2, 27
+    st1 [r1 + 0], r2
+    set r2, '['
+    st1 [r1 + 1], r2
+    set r2, 10
+    mov r3, r0
+    rem r3, r2
+    div r0, r2
+    add r3, '0'
+    st1 [r1 + 4], r3
+    mov r3, r0
+    rem r3, r2
+    div r0, r2
+    add r3, '0'
+    st1 [r1 + 3], r3
+    add r0, '0'
+    st1 [r1 + 2], r0
+    set r0, 'G'
+    st1 [r1 + 5], r0
+    set r0, 1
+    set r2, 6
+    dev DEV_WRITE
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_highlight(text=r0, len=r1) – color comments, strings, names and numbers.
+repl_highlight:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0
+    mov s1, r0
+    add s1, r1
+    set s4, 1                             ; first word or REPL command
+.token:
+    jae s0, s1, .done
+    ld1 r0, [s0 + 0]
+    mov s2, s0
+    add s2, 1
+    lea s3, repl_color_muted
+    jeq r0, ';', .comment
+    lea s3, repl_color_string
+    jeq r0, 34, .quoted
+    jeq r0, 39, .quoted
+    lea s3, repl_color_number
+    jb r0, '0', .other
+    jb r0, '9' + 1, .word
+    lea s3, repl_color_violet
+    jne s4, 0, .word
+    lea s3, repl_color_cyan
+    jeq r0, '$', .word
+    jeq r0, 'r', .reg
+    jeq r0, 'x', .reg
+    jeq r0, 'w', .reg
+    jeq r0, 's', .reg
+    jmp .other
+.reg:
+    jae s2, s1, .other
+    ld1 r0, [s2 + 0]
+    jb r0, '0', .other
+    jb r0, '9' + 1, .word
+.other:
+    lea s3, repl_color_reset
+    jmp .emit
+.quoted:
+    mov r1, r0
+.quote_loop:
+    jae s2, s1, .emit
+    ld1 r0, [s2 + 0]
+    add s2, 1
+    jeq r0, r1, .emit
+    jmp .quote_loop
+.word:
+    jae s2, s1, .emit
+    ld1 r0, [s2 + 0]
+    jeq r0, '.', .next
+    jeq r0, '_', .next
+    jb r0, '0', .emit
+    jb r0, '9' + 1, .next
+    or r0, 32
+    jb r0, 'a', .emit
+    jae r0, 'z' + 1, .emit
+.next:
+    add s2, 1
+    jmp .word
+.comment:
+    mov s2, s1
+.emit:
+    mov r0, s3
+    call repl_puts
+    mov r2, s2
+    sub r2, s0
+    mov r1, s0
+    set r0, 1
+    dev DEV_WRITE
+    mov s0, s2
+    set s4, 0
+    jmp .token
+.done:
+    lea r0, repl_color_reset
+    call repl_puts
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+repl_env_term:
+    emit 1, "TERM", 0
+repl_env_dumb:
+    emit 1, "dumb", 0
+repl_env_no_color:
+    emit 1, "NO_COLOR", 0
+repl_prompt:
+    emit 1, "fiat ", 0xe2,0x80,0xba, " ", 0
+repl_continuation:
+    emit 1, "     ", 0xe2,0x8b,0xaf, " ", 0
+repl_terminal_clear:
+    emit 1, 13,27,"[2K", 0
+repl_terminal_end:
+    emit 1, 27,"[0m",27,"[K",27,"[?2004l", 10, 0
+repl_paste_enable:
+    emit 1, 27,"[?2004h", 0
+repl_banner_title:
+    emit 1, 10, "  FIAT", 0
+repl_banner_hint:
+    emit 1, "  /  arm64 native", 10, "  :tutorial to start  ", 0xc2,0xb7, "  :help for commands  ", 0xc2,0xb7, "  Tab to complete", 10, 10, 0
+repl_color_reset:
+    emit 1, 27,"[0m", 0
+repl_color_cyan:
+    emit 1, 27,"[38;2;83;226;220m", 0
+repl_color_violet:
+    emit 1, 27,"[38;2;186;149;255m", 0
+repl_color_string:
+    emit 1, 27,"[38;2;143;222;168m", 0
+repl_color_number:
+    emit 1, 27,"[38;2;255;197;118m", 0
+repl_color_muted:
+    emit 1, 27,"[38;2;137;151;173m", 0
+repl_msg_long:
+    emit 1, "input line exceeds 1023 bytes", 10, 0
+align 4
+
+; repl_complete(line=r0, length=r1, cursor=r2) -> updated length, or -1.
+; At the end of a command word, complete the command. For :x and :tutorial,
+; complete the first argument from the live map or the lesson table.
+repl_complete:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r0
+    mov s1, r1
+    jne r1, r2, .unhandled
+    jeq r1, 0, .unhandled
+    call repl_skip_ws
+    ld1 r1, [r0 + 0]
+    jne r1, ':', .source
+    add r0, 1
+    mov s2, r0                             ; beginning of command word
+    mov r2, s0
+    add r2, s1                             ; end of current input
+.scan:
+    jae r0, r2, .command
+    ld1 r1, [r0 + 0]
+    jeq r1, ' ', .argument
+    add r0, 1
+    jmp .scan
+.command:
+    mov r0, s2
+    lea r2, repl_commands
+    set r3, 0
+    jmp .complete
+.argument:
+    mov r1, r0
+    sub r1, s2
+    push r0
+    jeq r1, 1, .short
+    jeq r1, 4, .rule_arg
+    jeq r1, 6, .offset
+    jeq r1, 5, .field_arg
+    jne r1, 8, .not_supported
+    mov r0, s2
+    lea r1, repl_cmd_tutorial
+    set r2, 8
+    call mem_eq
+    jeq r0, 0, .not_supported
+    lea s2, repl_topics
+    set r3, 0
+    jmp .select
+.short:
+    ld1 r0, [s2 + 0]
+    jeq r0, 'p', .value
+    jne r0, 'x', .not_supported
+    lea s2, repl_aliases
+    set r3, 1
+    jmp .select
+.offset:
+    mov r0, s2
+    lea r1, repl_cmd_field
+    set r2, 6
+    call mem_eq
+    jeq r0, 0, .panel_arg
+    set s2, REPL_COMPLETE_FIELD
+    jmp .dynamic_arg
+.panel_arg:
+    mov r0, s2
+    lea r1, repl_cmd_panels
+    set r2, 6
+    call mem_eq
+    jeq r0, 0, .not_supported
+    lea s2, repl_panel_options
+    set r3, 0
+    jmp .select
+.value:
+    set s2, REPL_COMPLETE_VALUE
+    jmp .dynamic_arg
+.rule_arg:
+    mov r0, s2
+    lea r1, repl_cmd_rule
+    set r2, 4
+    call mem_eq
+    jeq r0, 0, .not_supported
+    set s2, REPL_COMPLETE_RULE
+    jmp .dynamic_arg
+.field_arg:
+    mov r0, s2
+    lea r1, repl_cmd_inspect
+    set r2, 5
+    call mem_eq
+    jeq r0, 0, .not_supported
+    pop r0
+    mov r1, s0
+    add r1, s1
+    set s2, REPL_COMPLETE_LABEL
+.field_scan:
+    jae r0, r1, .seek_word
+    ld1 r2, [r0 + 0]
+    add r0, 1
+    jne r2, ',', .field_scan
+    set s2, REPL_COMPLETE_FIELD
+    jmp .seek_word
+.dynamic_arg:
+    pop r0
+    mov r1, s0
+    add r1, s1
+    jmp .seek_word
+.select:
+    pop r0
+    mov r1, s0
+    add r1, s1
+.space:
+    jae r0, r1, .selected
+    ld1 r2, [r0 + 0]
+    jne r2, ' ', .selected
+    add r0, 1
+    jmp .space
+.selected:
+    mov r2, s2
+    mov s2, r0
+    jeq r3, 0, .complete
+    jae r0, r1, .complete
+    ld1 r2, [s2 + 0]
+    jeq r2, '@', .maps
+    mov r1, s0
+    add r1, s1
+    set s2, REPL_COMPLETE_LABEL
+    jmp .seek_word
+.maps:
+    lea r2, repl_aliases
+    jmp .complete
+.source:
+    mov r1, s0
+    add r1, s1
+    set s2, REPL_COMPLETE_HEAD
+    set r3, 0
+.source_scan:
+    jae r0, r1, .source_word
+    ld1 r2, [r0 + 0]
+    add r0, 1
+    jne r3, 0, .quoted_source
+    jeq r2, ';', .unhandled
+    jeq r2, 34, .quote_source
+    jeq r2, 39, .quote_source
+    jeq r2, ' ', .operand
+    jne r2, 9, .source_scan
+.operand:
+    set s2, REPL_COMPLETE_VALUE
+    jmp .source_scan
+.quote_source:
+    mov r3, r2
+    jmp .source_scan
+.quoted_source:
+    jne r2, r3, .source_scan
+    set r3, 0
+    jmp .source_scan
+.source_word:
+    jne r3, 0, .unhandled
+.seek_word:
+    ; Find the identifier fragment directly before the cursor.
+    mov r0, r1
+.previous:
+    jeq r0, s0, .name
+    ld1 r2, [r0 + -1]
+    jeq r2, '.', .letter
+    jeq r2, '_', .letter
+    jb r2, '0', .name
+    jb r2, '9' + 1, .letter
+    or r2, 32
+    jb r2, 'a', .name
+    jae r2, 'z' + 1, .name
+.letter:
+    sub r0, 1
+    jmp .previous
+.name:
+    jne r0, r1, .nonempty
+    jeq s2, REPL_COMPLETE_RULE, .prepare
+    jmp .unhandled
+.nonempty:
+    jeq s2, REPL_COMPLETE_HEAD, .prepare
+    jeq r0, s0, .prepare
+    ld1 r2, [r0 + -1]
+    jne r2, ';', .prepare
+    jmp .unhandled
+.prepare:
+    push r0
+    mov r1, r0
+    mov r0, s2
+    call repl_request
+    jne r0, 0, .not_supported
+    pop s2
+    mov r0, s2
+    lea r2, repl_state
+    ld r2, [r2 + RP_EXCHANGE]
+    add r2, RX_BYTES
+    set r3, 0
+.complete:
+    mov r1, s2
+    sub r1, s0
+    mov s0, r1                             ; prefix length before the editable word
+    mov r1, s1
+    sub r1, s0
+    ; Every candidate is shorter than 16 bytes. Leave room for the suffix.
+    jae s0, REPL_LINE - 16, .unhandled
+    call repl_complete_words
+    add r0, s0
+    jmp .done
+.not_supported:
+    pop r0
+.unhandled:
+    set r0, -1
+.done:
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_complete_words(word=r0, n=r1, table=r2, maps=r3) -> replacement length.
+; Tables contain relative name pointers and an ID. Map candidates are filtered
+; against the session. A unique match adds a space. Ambiguous matches first
+; extend the common prefix, then display the candidates.
+repl_complete_words:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0
+    mov s1, r1
+    mov s2, r2
+    mov s3, r2
+    push r3
+    lea s4, repl_state + RP_MATCHES
+.scan:
+    ld4 r0, [s3 + 0]
+    jeq r0, 0, .matches
+    pop r0
+    push r0
+    jeq r0, 0, .test
+    ld4 r0, [s3 + 4]
+    call repl_alias
+    jeq r0, 0, .next
+.test:
+    ld4 r0, [s3 + 0]
+    add r0, s2
+    call cstr_len
+    jb r0, s1, .next
+    ld4 r1, [s3 + 0]
+    add r1, s2
+    mov r0, s0
+    mov r2, s1
+    call mem_eq
+    jeq r0, 0, .next
+    ld4 r1, [s3 + 0]
+    add r1, s2
+    st [s4 + 0], r1
+    add s4, 8
+.next:
+    add s3, 8
+    jmp .scan
+.matches:
+    lea s2, repl_state + RP_MATCHES
+    jeq s2, s4, .none
+    mov r0, s4
+    sub r0, s2
+    jae r0, REPL_MATCH_LIMIT*8, .truncated
+    ld s3, [s2 + 0]
+    mov r0, s3
+    call cstr_len
+    mov r5, s2
+    add r5, 8
+    jne r5, s4, .common
+    push r0
+    mov r2, r0
+    mov r1, s3
+    mov r0, s0
+    call mem_copy
+    pop r0
+    add s0, r0
+    set r1, ' '
+    st1 [s0 + 0], r1
+    add r0, 1
+    jmp .done
+.common:
+    ; r0 = candidate common length, r5 = pointer to next match.
+    jae r5, s4, .shared
+    ld r2, [r5 + 0]
+    set r3, 0
+.compare:
+    jae r3, r0, .limited
+    mov r1, s3
+    add r1, r3
+    ld1 r1, [r1 + 0]
+    mov r4, r2
+    add r4, r3
+    ld1 r4, [r4 + 0]
+    jne r1, r4, .limited
+    add r3, 1
+    jmp .compare
+.limited:
+    mov r0, r3
+    add r5, 8
+    jmp .common
+.shared:
+    jle r0, s1, .list
+    mov s1, r0
+    mov r2, r0
+    mov r1, s3
+    mov r0, s0
+    call mem_copy
+    mov r0, s1
+    jmp .done
+.list:
+    lea r0, str_nl
+    call repl_puts
+.line:
+    jae s2, s4, .newline
+    lea r0, repl_reg_sep
+    call repl_puts
+    ld r0, [s2 + 0]
+    call repl_puts
+    add s2, 8
+    jmp .line
+.newline:
+    lea r0, str_nl
+    call repl_puts
+    mov r0, s1
+    jmp .done
+.truncated:
+    lea r0, repl_complete_limit
+    call repl_puts
+    jmp .line
+.none:
+    lea r0, repl_complete_none
+    call repl_puts
+    mov r0, s1
+.done:
+    pop r1
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+repl_complete_none:
+    emit 1, 10, "No matching completion. Try :help.", 10, 0
+repl_complete_limit:
+    emit 1, 10, "Showing 32 completions. Type more to narrow the list.", 10, 0
+align 4
+
+; repl_complete_at_cursor(line=r0, len=r1, cursor=r2) -> r0 new len, r1 new cursor.
+; Return -1 when completion did not handle the key. Preserve the suffix.
+repl_complete_at_cursor:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0
+    mov s1, r2
+    mov s2, r1
+    sub s2, s1
+    jeq s2, 0, .complete
+    lea r0, repl_state + RP_EDIT_TAIL
+    mov r1, s0
+    add r1, s1
+    mov r2, s2
+    call mem_copy
+.complete:
+    mov r0, s0
+    add r0, s1
+    set r1, 0
+    st1 [r0 + 0], r1
+    mov r0, s0
+    mov r1, s1
+    mov r2, s1
+    call repl_complete
+    mov s3, r0
+    jlt r0, 0, .restore
+    add r0, s2
+    jb r0, REPL_LINE, .replace
+    set s3, -1
+    jmp .restore
+.replace:
+    mov s1, s3
+.restore:
+    mov r0, s0
+    add r0, s1
+    lea r1, repl_state + RP_EDIT_TAIL
+    mov r2, s2
+    call mem_copy
+    mov r0, s3
+    jlt r0, 0, .done
+    add r0, s2
+    mov r1, s1
+.done:
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return

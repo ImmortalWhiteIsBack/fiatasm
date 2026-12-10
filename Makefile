@@ -20,7 +20,7 @@ build/fiat0-san: seed/fiat0.c
 	$(CC) -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@ $<
 ifeq ($(HOST),Darwin-arm64)
 HOST_FIAT = $(MAC)
-CHECKS = machocheck wasm twins settle
+CHECKS = machocheck wasm twins settle replcheck
 smoke: machocheck
 fiat: $(MAC)
 	python3 tests/run.py $(MAC)
@@ -57,6 +57,17 @@ endef
 
 $(MAC): $(MAC_SRC) src/*.fi lib/*.fi build/fiat0
 	$(call assemble_macos,$(F),$<,$@)
+REPL = build/fiat-repl
+$(REPL): src/fiat-repl-macos-arm64.fi src/*.fi lib/*.fi $(MAC)
+	$(call assemble_macos,$(MAC),$<,$@)
+repl: $(REPL)
+replcheck: $(REPL)
+	codesign --verify --strict $(REPL)
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' 0; \
+	$(F) src/fiat-repl-macos-arm64.fi "$$dir/seed"; \
+	$(MAC) src/fiat-repl-macos-arm64.fi "$$dir/native"; \
+	cmp "$$dir/seed" "$$dir/native"
+	python3 tests/repl.py $(REPL)
 else
 HOST_FIAT = build/fiat-x64
 CHECKS = isa elfcheck libfiat search withcheck m7 m8 wave3 wave4 wave6 wave7 types lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse
@@ -196,4 +207,4 @@ clean:
 build/memcheck-x64 build/memcheck-a64: src/*.fi spikes/memcheck.fi
 build/lexdump-x64 build/lexdump-a64: src/*.fi spikes/lexdump.fi
 build/blockdump-x64 build/blockdump-a64: src/*.fi spikes/blockdump.fi
-.PHONY: fiat0 smoke check lint isa elfcheck libfiat search m7 m8 wave3 wave4 wave6 wave7 types conform fiat selfhost cross machocheck lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse clean
+.PHONY: fiat0 smoke check lint isa elfcheck libfiat search m7 m8 wave3 wave4 wave6 wave7 types conform fiat selfhost cross machocheck repl replcheck lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse clean

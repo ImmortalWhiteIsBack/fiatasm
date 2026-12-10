@@ -1,0 +1,106 @@
+; repl-tutorial.fi – Runnable lessons printed by the :tutorial command.
+;
+; Layer: portable Lira. The guide writes text and never changes the assembly
+; world. The topic table is also used by terminal completion.
+; repl_tutorial(topic=r0) preserves s0..s4.
+
+repl_tutorial:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    ld1 r0, [s0 + 0]
+    jeq r0, 0, .intro
+    lea r1, repl_topic_question
+    mov r0, s0
+    call cstr_eq
+    jne r0, 0, .intro
+    lea s1, repl_topics
+.find:
+    ld4 r1, [s1 + 0]
+    jeq r1, 0, .unknown
+    lea r0, repl_topics
+    add r1, r0
+    mov r0, s0
+    call cstr_eq
+    jne r0, 0, .lesson
+    add s1, 8
+    jmp .find
+.lesson:
+    ld4 r1, [s1 + 4]
+    lea r0, repl_topics
+    add r0, r1
+    call repl_puts
+    jmp .done
+.unknown:
+    lea r0, repl_topic_unknown
+    call repl_puts
+.intro:
+    lea r0, repl_topic_intro
+    call repl_puts
+.done:
+    pop s1
+    pop s0
+    return
+
+align 4
+repl_topics:
+    emit 4, repl_topic_regs - repl_topics, repl_lesson_regs - repl_topics
+    emit 4, repl_topic_memory - repl_topics, repl_lesson_memory - repl_topics
+    emit 4, repl_topic_structs - repl_topics, repl_lesson_structs - repl_topics
+    emit 4, 0, 0
+repl_topic_question:
+    emit 1, "?", 0
+repl_topic_regs:
+    emit 1, "registers", 0
+repl_topic_memory:
+    emit 1, "memory", 0
+repl_topic_structs:
+    emit 1, "structs", 0
+repl_topic_unknown:
+    emit 1, "Unknown tutorial topic.", 10, 0
+repl_topic_intro:
+    emit 1, "Fiat quick start", 10, 10
+    emit 1, "Type these lines one at a time. Enter assembles and runs each instruction.", 10, 10
+    emit 1, "  set r0, 40", 10
+    emit 1, "  add r0, 2", 10
+    emit 1, "  :p $r0", 10, 10
+    emit 1, "The result is 0x2a (42). Try :regs to see the full register state.", 10, 10
+    emit 1, "  :tutorial registers   use native and Lira register names", 10
+    emit 1, "  :tutorial memory      define bytes and find readable addresses", 10
+    emit 1, "  :tutorial structs     inspect an aligned field by name", 10, 10
+    emit 1, "Tab completes commands and tutorial topics. :help lists all commands.", 10, 0
+repl_lesson_regs:
+    emit 1, "Registers persist across cells. Read them using a dollar prefix.", 10, 10
+    emit 1, "  set r0, 40", 10
+    emit 1, "  add r0, 2", 10
+    emit 1, "  :p $r0", 10
+    emit 1, "  :p $x0", 10
+    emit 1, "  :regs", 10, 10
+    emit 1, "Lira r0 and native x0 refer to the same register on arm64.", 10, 0
+repl_lesson_memory:
+    emit 1, "Define a label and a byte string in a writable data cell.", 10, 10
+    emit 1, "  :begin", 10
+    emit 1, "  tutorial_message:", 10
+    emit 1, "  emit 1, ", 34, "Fiat", 34, ", 0", 10
+    emit 1, "  :data", 10
+    emit 1, "  :x tutorial_message, 5", 10
+    emit 1, "  :maps", 10, 10
+    emit 1, "Look for |Fiat.| beside the hex bytes. :x @data shows the first data mapping.", 10
+    emit 1, "Use :x then Tab after a space to see the available map aliases.", 10, 0
+repl_lesson_structs:
+    emit 1, "Build a struct with one byte followed by an aligned eight-byte value.", 10, 10
+    emit 1, "  :begin", 10
+    emit 1, "  struct TutorialPoint", 10
+    emit 1, "      field TutorialPoint.tag :: t.u8", 10
+    emit 1, "      field TutorialPoint.value :: t.u64", 10
+    emit 1, "  struct.end", 10
+    emit 1, "  init tutorial_point :: TutorialPoint", 10
+    emit 1, "      init.set TutorialPoint.tag, 65", 10
+    emit 1, "      init.set TutorialPoint.value, 42", 10
+    emit 1, "  init.end", 10
+    emit 1, "  :data", 10
+    emit 1, "  :offset TutorialPoint.value", 10
+    emit 1, "  :field tutorial_point, TutorialPoint.value", 10, 10
+    emit 1, "The value starts at offset 8. Its first byte is 2a in the hex view.", 10, 0
+align 4

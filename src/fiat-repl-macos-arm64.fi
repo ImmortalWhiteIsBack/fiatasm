@@ -1,0 +1,96 @@
+; fiat-repl-macos-arm64.fi – Native Fiat REPL for Apple silicon.
+;
+; Layer: Mach-O composition, portable Lira core and REPL, Darwin host adapter.
+; The regular device table still starts at macho.data + MACOS_CTX.
+; Extra libSystem imports and session bookkeeping have separate storage.
+; The host maps user code RX and user data/stack RW.
+
+ghost repl_build[0] = 1
+include "../lib/lira-a64.fi"
+include "../lib/std.fi"
+include "../lib/macho.fi"
+include "repl-state.fi"
+@says "bind the REPL-only libSystem pointer slots at __DATA + 2048"
+rule repl.binds
+    emit 1, 0x72, 0x80, 0x10
+    macho.bind "_fork"
+    macho.bind "_waitpid"
+    macho.bind "_mprotect"
+    macho.bind "_sys_icache_invalidate"
+    macho.bind "_sigaction"
+    macho.bind "_sigaltstack"
+    macho.bind "_raise"
+    macho.bind "_alarm"
+    macho.bind "_isatty"
+    macho.bind "_tcgetattr"
+    macho.bind "_tcsetattr"
+    macho.bind "_getenv"
+    macho.bind "_ioctl"
+    macho.bind "_signal"
+
+end
+
+include "../lib/macos.fi"
+include "repl-macos-arm64.fi"
+
+@says "record the last source line in a rule or shape node for :rule; its branch buffers are unused"
+rule repl.rule.end
+    push r0
+    mov r0, s1
+    sub r0, 1
+    call line_ptr
+    ld r1, [r0 + LINE_NUM]
+    ld r2, [r0 + LINE_FILE]
+    pop r0
+    st [r0 + NODE_A + BUF_LEN], r1
+    st [r0 + NODE_A + BUF_DATA], r2
+end
+
+include "main.fi"
+include "repl.fi"
+include "repl-inspect.fi"
+include "repl-maps.fi"
+include "repl-tutorial.fi"
+include "repl-complete.fi"
+include "repl-rules.fi"
+
+include "repl-terminal.fi"
+include "repl-panels.fi"
+
+; The target prelude ships with the executable. User includes still resolve from their source path.
+repl_libraries:
+    emit 4, repl_lib_name_0 - repl_libraries, repl_lib_0 - repl_libraries, repl_lib_end_0 - repl_lib_0
+    emit 4, repl_lib_name_1 - repl_libraries, repl_lib_1 - repl_libraries, repl_lib_end_1 - repl_lib_1
+    emit 4, repl_lib_name_2 - repl_libraries, repl_lib_2 - repl_libraries, repl_lib_end_2 - repl_lib_2
+    emit 4, repl_lib_name_3 - repl_libraries, repl_lib_3 - repl_libraries, repl_lib_end_3 - repl_lib_3
+    emit 4, 0, 0, 0
+repl_lib_name_0:
+    emit 1, "<fiat>/lira-a64.fi", 0
+repl_lib_0:
+    emit 1, file("lib/lira-a64.fi")
+repl_lib_end_0:
+repl_lib_name_1:
+    emit 1, "<fiat>/a64.fi", 0
+repl_lib_1:
+    emit 1, file("lib/a64.fi")
+repl_lib_end_1:
+repl_lib_name_2:
+    emit 1, "<fiat>/std.fi", 0
+repl_lib_2:
+    emit 1, file("lib/std.fi")
+repl_lib_end_2:
+repl_lib_name_3:
+    emit 1, "<fiat>/types.fi", 0
+repl_lib_3:
+    emit 1, file("lib/types.fi")
+repl_lib_end_3:
+align 4
+
+macho.text_end:
+align MACHO_PAGE
+macho.data:
+fill MACHO_PAGE
+macho.binds:
+macos.binds
+align 8
+macho.end:

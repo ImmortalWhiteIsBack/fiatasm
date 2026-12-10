@@ -1,0 +1,957 @@
+; repl.fi – Fiat's interactive assembler, execution driver and memory inspector.
+;
+; Layer: portable Lira, over the core and the platform host adapter.
+; The parent owns the accepted source, bytes, registers, stack and data.
+; A fresh fork settles each request. A second fork executes a cell and only
+; publishes state at the expected stop PC. Every committed byte prefix must
+; match the previous cold build. All routines preserve s0..s4.
+
+; repl_main() – own the session until EOF or :quit.
+repl_main:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    lea s0, repl_state
+    set r0, REPL_IMAGE
+    set r1, 0
+    set r2, 2
+    call repl_map
+    jlt r0, 0, .init_fail
+    st [s0 + RP_IMAGE], r0
+    set r0, REPL_STACK + 2*REPL_PAGE
+    set r1, 0
+    set r2, 2
+    call repl_map
+    jlt r0, 0, .init_fail
+    add r0, REPL_PAGE
+    st [s0 + RP_STACK], r0
+    set r1, REPL_STACK
+    set r2, 3
+    call repl_protect
+    jne r0, 0, .init_fail
+    set r0, REPL_IMAGE
+    dev DEV_MEM
+    jlt r0, 0, .init_fail
+    st [s0 + RP_ARCHIVE], r0
+    set r0, REPL_EXCHANGE
+    set r1, 3
+    set r2, 1
+    call repl_map
+    jlt r0, 0, .init_fail
+    st [s0 + RP_EXCHANGE], r0
+    set r0, REPL_HISTORY_BYTES
+    dev DEV_MEM
+    jlt r0, 0, .init_fail
+    st [s0 + RP_HISTORY], r0
+    call repl_reset
+    call repl_terminal_init
+    set r0, DARWIN_SIGINT
+    set r1, 1                             ; SIG_IGN in the parent
+    call repl_signal_mode
+    ld r0, [s0 + RP_TTY]
+    jeq r0, 0, .prompt
+    call repl_banner
+.prompt:
+    call repl_panels_refresh
+    lea s1, repl_line
+    mov r0, s1
+    call repl_readline
+    jlt r0, 0, .done
+    jeq r0, 0, .prompt
+    mov r0, s1
+    call repl_skip_ws
+    mov s2, r0
+    ld1 r0, [s2 + 0]
+    jeq r0, 0, .prompt
+    jeq r0, ':', .command
+
+    mov r0, s1
+    call repl_pending_line
+    ld r0, [s0 + RP_MULTI]
+    jne r0, 0, .prompt
+    set r0, REPL_RUN
+    call repl_submit
+    jmp .discard
+
+.command:
+    mov s1, s2
+    add s1, 1
+    mov s2, s1
+.word:
+    ld1 r0, [s2 + 0]
+    jeq r0, 0, .lookup
+    jeq r0, ' ', .split
+    jeq r0, 9, .split
+    add s2, 1
+    jmp .word
+.split:
+    set r0, 0
+    st1 [s2 + 0], r0
+    add s2, 1
+.lookup:
+    mov r0, s2
+    call repl_skip_ws
+    mov s2, r0                             ; command argument
+    call cstr_len
+    add r0, s2
+.trim:
+    jle r0, s2, .trimmed
+    ld1 r1, [r0 + -1]
+    jeq r1, ' ', .strip
+    jne r1, 9, .trimmed
+.strip:
+    sub r0, 1
+    jmp .trim
+.trimmed:
+    set r1, 0
+    st1 [r0 + 0], r1
+    lea s3, repl_commands
+.find:
+    ld4 s4, [s3 + 0]
+    jeq s4, 0, .unknown
+    lea r1, repl_commands
+    add r1, s4
+    mov r0, s1
+    call cstr_eq
+    jne r0, 0, .dispatch
+    add s3, 8
+    jmp .find
+.dispatch:
+    ld4 r0, [s3 + 4]
+    jle r0, REPL_DATA, .submit
+    jle r0, REPL_INSPECT, .query
+    jeq r0, 9, .multi
+    jeq r0, 10, .cancel
+    jeq r0, 11, .regs
+    jeq r0, 12, .reset
+    jeq r0, 13, .help
+    jeq r0, 14, .show
+    jeq r0, 15, .maps
+    jeq r0, 16, .tutorial
+    jeq r0, REPL_RULE, .query
+    jeq r0, 24, .panels
+    jmp .done
+.submit:
+    mov s4, r0
+    ld1 r0, [s2 + 0]
+    jeq r0, 0, .submit_pending
+    mov r0, s2
+    call repl_pending_line
+.submit_pending:
+    mov r0, s4
+    call repl_submit
+    jeq r0, 0, .discard
+    ld r0, [s0 + RP_MULTI]
+    jne r0, 0, .prompt                    ; keep a failed multiline buffer for :cancel or retry
+    jmp .discard
+.query:
+    mov r1, s2
+    call repl_request
+    jmp .prompt
+.multi:
+    set r0, 1
+    st [s0 + RP_MULTI], r0
+    jmp .prompt
+.regs:
+    call repl_print_regs
+    jmp .prompt
+.reset:
+    call repl_reset
+    lea r0, repl_msg_reset
+    call repl_puts
+    jmp .prompt
+.help:
+    mov r0, s2
+    call repl_help_for
+    jmp .prompt
+.show:
+    ld r1, [s0 + RP_PENDING + BUF_DATA]
+    ld r2, [s0 + RP_PENDING + BUF_LEN]
+    jeq r2, 0, .show_empty
+    set r0, 1
+    dev DEV_WRITE
+    jmp .prompt
+.show_empty:
+    lea r0, repl_msg_pending
+    call repl_puts
+    jmp .prompt
+.maps:
+    call repl_maps
+    jmp .prompt
+.tutorial:
+    mov r0, s2
+    call repl_tutorial
+    jmp .prompt
+.panels:
+    mov r0, s2
+    call repl_panels_command
+    jmp .prompt
+.cancel:
+.discard:
+    set r0, 0
+    st [s0 + RP_PENDING + BUF_LEN], r0
+    st [s0 + RP_MULTI], r0
+    jmp .prompt
+.unknown:
+    lea r0, repl_msg_command
+    call write_cstr_err
+    jmp .prompt
+.init_fail:
+    lea r0, repl_msg_map
+    call write_cstr_err
+    set r0, 1
+    dev DEV_EXIT
+.done:
+    call repl_panels_close
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_reset() – discard session state and reconstruct the assembler prelude.
+repl_reset:
+    begin
+    push s0
+    lea s0, repl_state
+    ld r1, [s0 + RP_LENGTH]
+    jeq r1, 0, .clear
+    ld r0, [s0 + RP_IMAGE]
+    set r2, 0
+    call repl_protect
+.clear:
+    set r0, 0
+    st [s0 + RP_LENGTH], r0
+    st [s0 + RP_SOURCE + BUF_LEN], r0
+    st [s0 + RP_PENDING + BUF_LEN], r0
+    st [s0 + RP_MULTI], r0
+    st [s0 + RP_PANEL_WATCH], r0
+    mov r0, s0
+    add r0, RP_REGS
+    set r1, REPL_REGS + (REPL_IMAGE / REPL_PAGE)
+    call mem_zero
+    ld r0, [s0 + RP_STACK]
+    set r1, REPL_STACK
+    add r0, r1
+    st [s0 + RP_REGS + REPL_SP], r0
+    ld r0, [s0 + RP_STACK]
+    set r1, REPL_STACK
+    call mem_zero
+    lea r0, repl_org
+    ld r1, [s0 + RP_IMAGE]
+    call repl_append_number
+    lea r1, repl_prelude
+    set r2, repl_prelude_end - repl_prelude
+    mov r0, s0
+    add r0, RP_SOURCE
+    call buf_put
+    pop s0
+    return
+
+; repl_pending_line(text=r0) – append one NUL-terminated line and its newline.
+repl_pending_line:
+    begin
+    push s0
+    mov s0, r0
+    call cstr_len
+    mov r2, r0
+    lea r0, repl_state + RP_PENDING
+    mov r1, s0
+    call buf_put
+    lea r0, repl_state + RP_PENDING
+    set r1, 10
+    call buf_put1
+    pop s0
+    return
+
+; repl_append_number(prefix=r0, value=r1) – append PREFIX 0xHEX LF to source.
+repl_append_number:
+    begin
+    push s0
+    push s1
+    mov s0, r1
+    mov s1, r0
+    call cstr_len
+    mov r2, r0
+    lea r0, repl_state + RP_SOURCE
+    mov r1, s1
+    call buf_put
+    mov r0, s0
+    mov r1, ctx
+    add r1, 160
+    set r2, 16
+    call repl_hex_into
+    lea r0, repl_state + RP_SOURCE
+    mov r1, ctx
+    add r1, 160
+    set r2, 16
+    call buf_put
+    lea r0, repl_state + RP_SOURCE
+    set r1, 10
+    call buf_put1
+    pop s1
+    pop s0
+    return
+
+; repl_submit(mode=r0) -> r0 (0 committed, 1 rolled back).
+repl_submit:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    lea s0, repl_state
+    mov s1, r0
+    ld r2, [s0 + RP_PENDING + BUF_LEN]
+    jeq r2, 0, .empty
+    ld s2, [s0 + RP_SOURCE + BUF_LEN]
+    ld r1, [s0 + RP_PENDING + BUF_DATA]
+    mov r0, s0
+    add r0, RP_SOURCE
+    call buf_put
+    mov r0, s1
+    set r1, 0
+    call repl_request
+    jne r0, 0, .rollback
+    ld r1, [s0 + RP_EXCHANGE]
+    ld s3, [r1 + RX_LEN]
+    ld r2, [s0 + RP_LENGTH]
+    sub s3, r2                            ; new bytes
+    jeq s3, 0, .commit
+
+    mov s4, s3
+    jeq s1, REPL_DATA, .round
+    mov r0, s3
+    and r0, 3
+    jne r0, 0, .bad_code
+    add s4, 4                              ; stop trap
+.round:
+    set r3, REPL_PAGE - 1
+    add s4, r3
+    and s4, ~(REPL_PAGE - 1)
+    add r2, s4
+    jae r2, REPL_IMAGE + 1, .too_large
+    st [s0 + RP_LIMIT], r2
+    ld r0, [s0 + RP_IMAGE]
+    ld r1, [s0 + RP_LENGTH]
+    add r0, r1
+    st [s0 + RP_ENTRY], r0
+    add r0, s3
+    st [s0 + RP_STOP], r0
+    ld r0, [s0 + RP_ENTRY]
+    mov r1, s4
+    set r2, 3
+    call repl_protect
+    jne r0, 0, .map_error
+    ld r0, [s0 + RP_ENTRY]
+    mov r1, s4
+    call mem_zero
+    ld r1, [s0 + RP_EXCHANGE]
+    add r1, RX_BYTES
+    ld r2, [s0 + RP_LENGTH]
+    add r1, r2
+    ld r0, [s0 + RP_ENTRY]
+    mov r2, s3
+    call mem_copy
+
+    ; Archive assembled bytes before the execution child reuses RX_BYTES.
+    ld r0, [s0 + RP_ARCHIVE]
+    ld r1, [s0 + RP_LENGTH]
+    add r0, r1
+    ld r1, [s0 + RP_ENTRY]
+    mov r2, s4
+    call mem_copy
+    jeq s1, REPL_DATA, .record
+    lea r0, repl_trap_word
+    ld4 r1, [r0 + 0]
+    ld r0, [s0 + RP_STOP]
+    st4 [r0 + 0], r1
+    ld r0, [s0 + RP_ENTRY]
+    mov r1, s4
+    call repl_icache
+    ld r0, [s0 + RP_ENTRY]
+    mov r1, s4
+    set r2, 5
+    call repl_protect
+    jne r0, 0, .map_error
+    jeq s1, REPL_CODE, .record
+
+    call repl_run_cell
+    jne r0, 0, .unmap
+.record:
+    ld r0, [s0 + RP_LENGTH]
+    shr r0, 14
+    mov r1, s4
+    shr r1, 14
+    mov r2, s0
+    add r2, RP_PAGES
+    add r2, r0
+    set r0, 0
+    jne s1, REPL_DATA, .mark
+    set r0, 1
+.mark:
+    jeq r1, 0, .marked
+    st1 [r2 + 0], r0
+    add r2, 1
+    sub r1, 1
+    jmp .mark
+.marked:
+    ld r0, [s0 + RP_LIMIT]
+    st [s0 + RP_LENGTH], r0
+    mov r1, s4
+    sub r1, s3
+    lea r0, repl_fill
+    call repl_append_number
+    jeq s1, REPL_DATA, .commit
+    jeq s1, REPL_CODE, .commit
+    lea r0, repl_result
+    call repl_puts
+    ld r0, [s0 + RP_REGS]
+    call repl_hex
+    lea r0, str_nl
+    call repl_puts
+.commit:
+    set r0, 0
+    jmp .done
+.empty:
+    lea r0, repl_msg_pending
+    call repl_puts
+    jmp .commit
+.bad_code:
+    lea r0, repl_msg_code_size
+    jmp .error
+.too_large:
+    lea r0, repl_msg_image_size
+    jmp .error
+.map_error:
+    lea r0, repl_msg_map
+    call write_cstr_err
+.unmap:
+    ld r0, [s0 + RP_ENTRY]
+    mov r1, s4
+    set r2, 0
+    call repl_protect
+    jmp .rollback
+.error:
+    call write_cstr_err
+.rollback:
+    st [s0 + RP_SOURCE + BUF_LEN], s2
+    set r0, 1
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_run_cell() -> r0 (0 stopped at the expected trap, 1 fault).
+; Copy back the private child stack and writable pages only after success.
+repl_run_cell:
+    begin
+    push s0
+    push s1
+    push s2
+    lea s0, repl_state
+    ld s1, [s0 + RP_EXCHANGE]
+    set r0, -1
+    st [s1 + RX_STATUS], r0
+    set r0, 0
+    st [s1 + RX_PC], r0
+    call repl_fork
+    jeq r0, 0, .child
+    call repl_wait
+    jne r0, 0, .fault
+    ld r0, [s1 + RX_STATUS]
+    jne r0, 0, .fault
+    mov r0, s0
+    add r0, RP_REGS
+    mov r1, s1
+    add r1, RX_REGS
+    set r2, REPL_REGS
+    call mem_copy
+    ld r0, [s0 + RP_STACK]
+    set r1, RX_STACK
+    add r1, s1
+    set r2, REPL_STACK
+    call mem_copy
+    set s2, 0
+.pages:
+    ld r1, [s0 + RP_LENGTH]
+    shr r1, 14
+    jae s2, r1, .success
+    mov r1, s0
+    add r1, RP_PAGES
+    add r1, s2
+    ld1 r1, [r1 + 0]
+    jeq r1, 0, .next
+    mov r2, s2
+    shl r2, 14
+    ld r0, [s0 + RP_IMAGE]
+    add r0, r2
+    mov r1, s1
+    add r1, RX_BYTES
+    add r1, r2
+    set r2, REPL_PAGE
+    call mem_copy
+.next:
+    add s2, 1
+    jmp .pages
+.success:
+    set r0, 0
+    jmp .done
+.child:
+    call repl_execute
+.fault:
+    ld r0, [s1 + RX_STATUS]
+    jeq r0, DARWIN_SIGALRM, .timeout
+    jeq r0, DARWIN_SIGINT, .interrupted
+    ld r0, [s1 + RX_PC]
+    jeq r0, 0, .lost
+    lea r0, repl_msg_fault
+    call repl_puts
+    ld r0, [s1 + RX_PC]
+    call repl_hex
+    lea r0, repl_msg_rollback
+    call repl_puts
+    jmp .failed
+.timeout:
+    lea r0, repl_msg_timeout
+    jmp .diagnostic
+.interrupted:
+    lea r0, repl_msg_interrupt
+    jmp .diagnostic
+.lost:
+    lea r0, repl_msg_lost
+.diagnostic:
+    call write_cstr_err
+.failed:
+    set r0, 1
+.done:
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_wait(pid=r0) -> r0 (0 clean exit, 1 other result).
+repl_wait:
+    begin
+    shl r0, 32
+    sar r0, 32
+    set r2, 0
+    jle r0, 0, .bad
+    mov r1, ctx
+    add r1, 176
+    call repl_waitpid
+    shl r0, 32
+    sar r0, 32
+    jle r0, 0, .bad
+    ld4 r0, [ctx + 176]
+    jeq r0, 0, .done
+.bad:
+    set r0, 1
+.done:
+    return
+
+; repl_request(mode=r0, query=r1) -> r0 as repl_wait.
+repl_request:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    mov s1, r1
+    call repl_fork
+    jeq r0, 0, .child
+    call repl_wait
+    jne r0, 0, .return
+    jeq s0, REPL_MEMORY, .watch
+    jne s0, REPL_INSPECT, .return
+.watch:
+    lea r1, repl_state
+    ld r2, [r1 + RP_EXCHANGE]
+    ld r2, [r2 + RX_VIEW]
+    st [r1 + RP_PANEL_WATCH], r2
+.return:
+    pop s1
+    pop s0
+    return
+.child:
+    set r0, DARWIN_SIGINT
+    set r1, 0                             ; default action while assembling
+    call repl_signal_mode
+    call repl_assemble
+    mov r0, s0
+    mov r1, s1
+    jle s0, REPL_DATA, .output
+    jeq s0, REPL_RULE, .rules
+    jae s0, REPL_COMPLETE_HEAD, .complete
+    call repl_query
+    dev DEV_EXIT
+.complete:
+    call repl_collect_words
+    dev DEV_EXIT
+.rules:
+    mov r0, s1
+    call repl_show_rules
+    dev DEV_EXIT
+.output:
+    call repl_assembled
+    dev DEV_EXIT
+
+; repl_slurp(path=r0, out_len=r1) -> r0 (pointer). Used only by this build.
+repl_slurp:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    mov s1, r1
+    lea r1, repl_root
+    call cstr_eq
+    jeq r0, 0, .disk
+    lea r0, repl_state + RP_SOURCE
+    ld r1, [r0 + BUF_LEN]
+    st [s1 + 0], r1
+    ld r0, [r0 + BUF_DATA]
+    jmp .done
+.disk:
+    lea r0, repl_libraries
+    mov r1, r0
+.find_library:
+    ld4 r2, [r1 + 0]
+    jeq r2, 0, .external
+    push r1
+    mov r1, r0
+    add r1, r2
+    mov r0, s0
+    call cstr_eq
+    pop r1
+    jne r0, 0, .library
+    lea r0, repl_libraries
+    add r1, 12
+    jmp .find_library
+.library:
+    ld4 r2, [r1 + 8]
+    st [s1 + 0], r2
+    ld4 r1, [r1 + 4]
+    lea r0, repl_libraries
+    add r0, r1
+    jmp .done
+.external:
+    mov r0, s0
+    mov r1, s1
+    call slurp_file
+.done:
+    pop s1
+    pop s0
+    return
+
+; repl_assemble() – populate the child's settled world or exit with diagnostics.
+repl_assemble:
+    begin
+    call lex_init
+    call name_init
+    lea r0, load_unit
+    st [ctx + CTX_LOAD_UNIT], r0
+    lea r0, repl_root
+    set r1, repl_root_end - repl_root - 1
+    call sym_intern
+    ld r0, [r0 + SYM_NAME]
+    st [ctx + CTX_REPL_SOURCE], r0
+    set r1, 0
+    call load_file
+    ld r0, [ctx + CTX_SRC_OVERS + BUF_LEN]
+    jne r0, 0, .overlays
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, BUF_SIZE
+    call arena_alloc
+    push r0
+    set r1, 0
+    set r2, 0
+    call parse_blocks
+    ld r0, [ctx + CTX_SRC_OVERS + BUF_LEN]
+    jne r0, 0, .overlays
+    pop r0
+    st [ctx + CTX_REPL_TOP], r0
+    call settle
+    ld r2, [ctx + CTX_ERRS + BUF_LEN]
+    jeq r2, 0, .return
+    set r0, 2
+    ld r1, [ctx + CTX_ERRS + BUF_DATA]
+    dev DEV_WRITE
+    set r0, 1
+    dev DEV_EXIT
+.overlays:
+    lea r0, repl_msg_overlay
+    call write_cstr_err
+    set r0, 1
+    dev DEV_EXIT
+.return:
+    return
+
+; repl_assembled() -> r0 exit code. Check addresses and byte identity, publish bytes.
+repl_assembled:
+    begin
+    push s0
+    push s1
+    lea s0, repl_state
+    ld s1, [ctx + CTX_OUT + BUF_LEN]
+    jae s1, REPL_IMAGE + 1, .size
+    ld r0, [s0 + RP_IMAGE]
+    add r0, s1
+    ld r1, [ctx + CTX_POS]
+    jne r0, r1, .changed
+    ld r2, [s0 + RP_LENGTH]
+    jb s1, r2, .changed
+    ld r0, [s0 + RP_ARCHIVE]
+    ld r1, [ctx + CTX_OUT + BUF_DATA]
+    call mem_eq
+    jeq r0, 0, .changed
+    ld r0, [s0 + RP_EXCHANGE]
+    st [r0 + RX_LEN], s1
+    add r0, RX_BYTES
+    ld r1, [ctx + CTX_OUT + BUF_DATA]
+    mov r2, s1
+    call mem_copy
+    set r0, 0
+    jmp .done
+.size:
+    lea r0, repl_msg_image_size
+    jmp .error
+.changed:
+    lea r0, repl_msg_changed
+.error:
+    call write_cstr_err
+    set r0, 1
+.done:
+    pop s1
+    pop s0
+    return
+
+; repl_puts(text=r0) – write a terminated string to stdout.
+repl_puts:
+    begin
+    push s0
+    mov s0, r0
+    call cstr_len
+    mov r2, r0
+    mov r1, s0
+    set r0, 1
+    dev DEV_WRITE
+    pop s0
+    return
+
+; repl_skip_ws(text=r0) -> r0 after spaces and tabs.
+repl_skip_ws:
+    begin
+.loop:
+    ld1 r1, [r0 + 0]
+    jeq r1, ' ', .space
+    jne r1, 9, .done
+.space:
+    add r0, 1
+    jmp .loop
+.done:
+    return
+
+; repl_help_for(topic=r0) – show context help for memory or the command list.
+repl_help_for:
+    begin
+    ld1 r1, [r0 + 0]
+    jne r1, ':', .find
+    add r0, 1
+.find:
+    lea r1, repl_cmd_x
+    call cstr_eq
+    jeq r0, 0, .all
+    lea r0, repl_help_memory
+    jmp .print
+.all:
+    lea r0, repl_help
+.print:
+    call repl_puts
+    return
+
+; repl_hex_into(value=r0, dst=r1, width=r2) – write width hex digits, no NUL.
+repl_hex_into:
+    begin
+    lea r3, repl_digits
+    add r1, r2
+.loop:
+    jeq r2, 0, .done
+    mov r4, r0
+    and r4, 15
+    add r4, r3
+    ld1 r4, [r4 + 0]
+    sub r1, 1
+    st1 [r1 + 0], r4
+    shr r0, 4
+    sub r2, 1
+    jmp .loop
+.done:
+    return
+
+; repl_hex(value=r0) – print a hex word with a 0x prefix.
+repl_hex:
+    begin
+    push r0
+    lea r0, repl_color_number
+    call repl_accent
+    pop r0
+    mov r1, ctx
+    add r1, 162
+    set r2, 16
+    call repl_hex_into
+    set r0, '0'
+    st1 [ctx + 160], r0
+    set r0, 'x'
+    st1 [ctx + 161], r0
+    mov r1, ctx
+    add r1, 160
+    set r0, 1
+    set r2, 18
+    dev DEV_WRITE
+    lea r0, repl_color_reset
+    call repl_accent
+    return
+
+repl_digits:
+    emit 1, "0123456789abcdef", 0
+repl_org:
+    emit 1, "org 0x", 0
+repl_fill:
+    emit 1, "fill 0x", 0
+repl_root:
+    emit 1, "<repl>", 0
+repl_root_end:
+repl_prelude:
+    emit 1, "include ", 34, "<fiat>/lira-a64.fi", 34, 10
+    emit 1, "include ", 34, "<fiat>/std.fi", 34, 10
+    emit 1, "include ", 34, "<fiat>/types.fi", 34, 10
+repl_prelude_end:
+repl_msg_org:
+    emit 1, "org: the REPL assigns cell addresses", 0
+repl_msg_overlay:
+    emit 1, "source overlays are unavailable in the REPL", 10, 0
+repl_msg_code_size:
+    emit 1, "executable cells require a whole number of arm64 instructions", 10, 0
+repl_msg_image_size:
+    emit 1, "session image is full; use :reset", 10, 0
+repl_msg_changed:
+    emit 1, "submission would change committed bytes or addresses", 10, 0
+repl_msg_map:
+    emit 1, "could not map REPL memory", 10, 0
+repl_msg_command:
+    emit 1, "Unknown command. Type :help or press Tab after a command prefix.", 10, 0
+repl_msg_pending:
+    emit 1, "No pending source. Type :begin to collect lines, or supply a statement after the command.", 10, 0
+repl_msg_reset:
+    emit 1, "Session reset.", 10, 0
+repl_msg_fault:
+    emit 1, "fault at ", 0
+repl_msg_rollback:
+    emit 1, "  (cell rolled back)", 10, 0
+repl_msg_timeout:
+    emit 1, "execution timed out; cell rolled back", 10, 0
+repl_msg_interrupt:
+    emit 1, "execution interrupted; cell rolled back", 10, 0
+repl_msg_lost:
+    emit 1, "execution stopped before the end of the cell", 10, 0
+repl_result:
+    emit 1, "  r0  ", 0
+repl_help:
+    emit 1, "  Type a Fiat statement to assemble and run it.", 10
+    emit 1, "  :begin                start a multiline cell", 10
+    emit 1, "  :run                  run the pending cell", 10
+    emit 1, "  :code                 keep the cell as callable code", 10
+    emit 1, "  :data                 keep the cell as writable data", 10
+    emit 1, "  :show                 review pending source", 10
+    emit 1, "  :cancel               discard pending source", 10
+    emit 1, "  :regs                 show native registers, SP, PC and NZCV", 10
+    emit 1, "  :panels [on|off|auto]  toggle register and memory panels (Ctrl-T)", 10
+    emit 1, "  :p EXPR               evaluate a Fiat expression ($r0 reads a register)", 10
+    emit 1, "  :x [ADDR[, BYTES]]    hex and ASCII view. Try :x @data or :x $sp - 16, 16", 10
+    emit 1, "  :maps                 show readable code, data and stack ranges", 10
+    emit 1, "  :offset FIELD         inspect a struct field offset and width", 10
+    emit 1, "  :field BASE, FIELD    inspect bytes at a named struct field", 10
+    emit 1, "  :symbols [PREFIX]     list labels, or all names matching a prefix", 10
+    emit 1, "  :rule NAME|GLOB       show every matching rule or shape. Try :rule mov*", 10
+    emit 1, "  :tutorial [TOPIC]     guided examples. Try :tutorial ?", 10
+    emit 1, "  :reset                start a fresh session", 10
+    emit 1, "  :quit                 exit Fiat", 10, 0
+repl_help_memory:
+    emit 1, "Memory in hex and ASCII", 10, 10
+    emit 1, "  :x                         show the first data page, code page, or stack window", 10
+    emit 1, "  :x label, 16               read 16 bytes from a named address", 10
+    emit 1, "  :x @data                   read from the first live writable data mapping", 10
+    emit 1, "  :x @0x20, 8                read 8 bytes at offset 0x20 in the session image", 10
+    emit 1, "  :x $sp - 16, 16            read below the saved stack pointer", 10, 10
+    emit 1, "Numbers are decimal unless prefixed with 0x or 0b. :maps lists the readable ranges.", 10
+    emit 1, "Press Tab after :x and a space to discover map aliases, or type a label prefix and Tab.", 10, 0
+
+align 4
+repl_commands:
+    emit 4, repl_cmd_run - repl_commands, REPL_RUN
+    emit 4, repl_cmd_code - repl_commands, REPL_CODE
+    emit 4, repl_cmd_data - repl_commands, REPL_DATA
+    emit 4, repl_cmd_p - repl_commands, REPL_PRINT
+    emit 4, repl_cmd_x - repl_commands, REPL_MEMORY
+    emit 4, repl_cmd_field - repl_commands, REPL_FIELD
+    emit 4, repl_cmd_syms - repl_commands, REPL_SYMBOLS
+    emit 4, repl_cmd_inspect - repl_commands, REPL_INSPECT
+    emit 4, repl_cmd_begin - repl_commands, 9
+    emit 4, repl_cmd_cancel - repl_commands, 10
+    emit 4, repl_cmd_regs - repl_commands, 11
+    emit 4, repl_cmd_reset - repl_commands, 12
+    emit 4, repl_cmd_help - repl_commands, 13
+    emit 4, repl_cmd_show - repl_commands, 14
+    emit 4, repl_cmd_maps - repl_commands, 15
+    emit 4, repl_cmd_tutorial - repl_commands, 16
+    emit 4, repl_cmd_rule - repl_commands, REPL_RULE
+    emit 4, repl_cmd_panels - repl_commands, 24
+    emit 4, repl_cmd_quit - repl_commands, 17
+    emit 4, 0, 0
+repl_cmd_run:
+    emit 1, "run", 0
+repl_cmd_code:
+    emit 1, "code", 0
+repl_cmd_data:
+    emit 1, "data", 0
+repl_cmd_p:
+    emit 1, "p", 0
+repl_cmd_x:
+    emit 1, "x", 0
+repl_cmd_field:
+    emit 1, "offset", 0
+repl_cmd_syms:
+    emit 1, "symbols", 0
+repl_cmd_inspect:
+    emit 1, "field", 0
+repl_cmd_begin:
+    emit 1, "begin", 0
+repl_cmd_cancel:
+    emit 1, "cancel", 0
+repl_cmd_regs:
+    emit 1, "regs", 0
+repl_cmd_reset:
+    emit 1, "reset", 0
+repl_cmd_help:
+    emit 1, "help", 0
+repl_cmd_show:
+    emit 1, "show", 0
+repl_cmd_maps:
+    emit 1, "maps", 0
+repl_cmd_tutorial:
+    emit 1, "tutorial", 0
+repl_cmd_rule:
+    emit 1, "rule", 0
+repl_cmd_panels:
+    emit 1, "panels", 0
+repl_cmd_quit:
+    emit 1, "quit", 0
+align 4

@@ -1,0 +1,195 @@
+; repl-complete.fi – Complete assembly from the settled Fiat symbol table.
+;
+; Layer: portable Lira. The child writes a bounded candidate table into the
+; shared exchange. The editor combines that with static command completions.
+; All routines preserve s0..s4.
+
+; repl_collect_words(mode=r0, prefix=r1) -> r0 exit code.
+repl_collect_words:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0
+    mov s1, r1
+    mov r0, s1
+    call cstr_len
+    push r0                               ; prefix length
+    lea r0, repl_state
+    ld r0, [r0 + RP_EXCHANGE]
+    add r0, RX_BYTES
+    st [ctx + 240], r0                     ; table base
+    st [ctx + 248], r0                     ; next candidate slot
+    ld s2, [ctx + CTX_SYMTAB]
+    set r0, SYMTAB_N * 8
+    mov s3, s2
+    add s3, r0
+    jeq s0, REPL_COMPLETE_HEAD, .builtin
+    jeq s0, REPL_COMPLETE_RULE, .rules
+    jmp .bucket
+.builtin:
+    lea s4, repl_core_words
+.builtin_next:
+    ld1 r0, [s4 + 0]
+    jeq r0, 0, .rules
+    mov r0, s4
+    call cstr_len
+    mov r2, r0
+    pop r1
+    push r1
+    push r2
+    mov r0, s4
+    call repl_try_word
+    pop r0
+    add s4, r0
+    add s4, 1
+    jmp .builtin_next
+.rules:
+    ld r0, [ctx + CTX_REPL_TOP]
+    ld s2, [r0 + BUF_DATA]
+    ld s3, [r0 + BUF_LEN]
+    add s3, s2
+.rule:
+    jae s2, s3, .done
+    mov r0, s2
+    call repl_rule_head
+    add s2, NODE_SIZE
+    jeq r0, 0, .rule
+    ld r2, [r0 + SYM_LEN]
+    ld r0, [r0 + SYM_NAME]
+    pop r1
+    push r1
+    call repl_try_word
+    jmp .rule
+.bucket:
+    jae s2, s3, .done
+    ld s4, [s2 + 0]
+.sym:
+    jeq s4, 0, .next_bucket
+    ld r0, [ctx + CTX_ROUND]
+    ld r1, [s4 + SYM_ROUND]
+    jne r0, r1, .next
+    jeq s0, REPL_COMPLETE_LABEL, .label
+    jne s0, REPL_COMPLETE_FIELD, .accept
+    ld r0, [s4 + SYM_VAL + VAL_CLS]
+    jeq r0, 0, .next
+    ld r0, [r0 + SYM_NAME]
+    lea r1, repl_class_field
+    call cstr_eq
+    jne r0, 0, .accept
+    jmp .next
+.label:
+    ld r0, [s4 + SYM_VAL + VAL_K]
+    jeq r0, 1, .accept
+    jmp .next
+.accept:
+    ld r0, [s4 + SYM_NAME]
+    ld1 r1, [r0 + 0]
+    jeq r1, '^', .next
+    jeq r1, '~', .next
+    pop r1
+    push r1
+    ld r2, [s4 + SYM_LEN]
+    call repl_try_word
+.next:
+    ld s4, [s4 + SYM_NEXT]
+    jmp .sym
+.next_bucket:
+    add s2, 8
+    jmp .bucket
+.done:
+    pop r0
+    ld r1, [ctx + 248]
+    set r0, 0
+    st [r1 + 0], r0
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_try_word(word=r0, prefix_len=r1, word_len=r2)
+; s1 is the prefix pointer owned by repl_collect_words. Preserves s0..s4.
+repl_try_word:
+    begin
+    push s0
+    push s2
+    push s3
+    push s4
+    jb r2, r1, .done
+    jae r2, 256, .done
+    mov s0, r0
+    mov s2, r2
+    mov r2, r1
+    mov r1, s1
+    call mem_eq
+    jeq r0, 0, .done
+    ld s3, [ctx + 240]                     ; table start
+    ld s4, [ctx + 248]                     ; next unused slot
+    mov r0, s4
+    sub r0, s3
+    jae r0, REPL_MATCH_LIMIT*8, .done
+    shr r0, 3
+    shl r0, 8
+    add r0, (REPL_MATCH_LIMIT + 1)*8
+    push r0                               ; name offset
+    add r0, s3
+    mov r1, s0
+    mov r2, s2
+    add r2, 1
+    call mem_copy
+    pop s2
+    mov s0, s4
+.insert:
+    jeq s0, s3, .place
+    ld r1, [s0 + -8]
+    add r1, s3
+    mov r0, s3
+    add r0, s2
+    call repl_name_cmp
+    jeq r0, 0, .duplicate                  ; duplicate builtin and rule head
+    jgt r0, 0, .place
+    ld r0, [s0 + -8]
+    st [s0 + 0], r0
+    sub s0, 8
+    jmp .insert
+.duplicate:
+    jae s0, s4, .done
+    ld r0, [s0 + 8]
+    st [s0 + 0], r0
+    add s0, 8
+    jmp .duplicate
+.place:
+    st [s0 + 0], s2
+    add s4, 8
+    st [ctx + 248], s4
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s0
+    return
+
+; repl_name_cmp(a=r0, b=r1) -> r0 negative, zero or positive.
+repl_name_cmp:
+    begin
+.loop:
+    ld1 r2, [r0 + 0]
+    ld1 r3, [r1 + 0]
+    jne r2, r3, .order
+    jeq r2, 0, .order
+    add r0, 1
+    add r1, 1
+    jmp .loop
+.order:
+    mov r0, r2
+    sub r0, r3
+    return
+
+repl_core_words:
+    emit 1, "assert",0, "emit",0, "fill",0, "ghost",0, "if",0, "include",0
+    emit 1, "let",0, "rule",0, "use",0, 0
+align 4

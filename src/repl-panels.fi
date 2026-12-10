@@ -1,0 +1,391 @@
+; repl-panels.fi – Live register and memory panels above the command area.
+;
+; Layer: portable Lira and ANSI terminal control. On wide terminals, only
+; the region below the panel rows scrolls. The panels read the session's
+; committed state. :x selects the memory view. All functions preserve s0..s4.
+
+let REPL_PANEL_COLS = 96
+let REPL_PANEL_ROWS = 18
+let REPL_PANEL_RIGHT = 51
+
+; repl_panels_command(option=r0) – set auto/on/off, or toggle with no argument.
+repl_panels_command:
+    begin
+    push s0
+    mov s0, r0
+    lea r0, repl_state
+    ld r0, [r0 + RP_TTY]
+    jeq r0, 0, .narrow
+    ld1 r0, [s0 + 0]
+    jeq r0, 0, .toggle
+    mov r0, s0
+    lea r1, repl_panels_auto
+    call cstr_eq
+    jne r0, 0, .auto
+    mov r0, s0
+    lea r1, repl_panels_on
+    call cstr_eq
+    jne r0, 0, .on
+    mov r0, s0
+    lea r1, repl_panels_off
+    call cstr_eq
+    jne r0, 0, .off
+    lea r0, repl_panels_usage
+    call repl_puts
+    jmp .done
+.toggle:
+    lea r0, repl_state
+    ld r0, [r0 + RP_PANEL_ON]
+    jne r0, 0, .off
+.on:
+    set s0, 2
+    jmp .check
+.auto:
+    set s0, 0
+.check:
+    lea r0, repl_state
+    st [r0 + RP_PANEL_PREF], s0
+    call repl_columns
+    jb r0, REPL_PANEL_COLS, .narrow
+    jb r1, REPL_PANEL_ROWS, .narrow
+    jmp .done
+.off:
+    lea r0, repl_state
+    set r1, 1
+    st [r0 + RP_PANEL_PREF], r1
+    call repl_panels_close
+    jmp .done
+.narrow:
+    lea r0, repl_panels_narrow
+    call repl_puts
+.done:
+    pop s0
+    return
+
+; repl_panels_scroll(delta=r0) – move the live memory view by one panel.
+repl_panels_scroll:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    lea s1, repl_state
+    ld r0, [s1 + RP_PANEL_ON]
+    jeq r0, 0, .done
+    ld r0, [s1 + RP_PANEL_WATCH]
+    jne r0, 0, .move
+    call repl_default_address
+.move:
+    add s0, r0
+    mov r0, s0
+    call repl_readable
+    jeq r0, 0, .done
+    st [s1 + RP_PANEL_WATCH], s0
+    call repl_panels_refresh
+.done:
+    pop s1
+    pop s0
+    return
+
+; repl_panels_refresh() – redraw the committed state if the layout fits.
+repl_panels_refresh:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    lea s0, repl_state
+    ld r0, [s0 + RP_TTY]
+    jeq r0, 0, .done
+    ld r0, [s0 + RP_PANEL_PREF]
+    jeq r0, 1, .done
+    call repl_columns
+    jb r0, REPL_PANEL_COLS, .hide
+    jb r1, REPL_PANEL_ROWS, .hide
+    ld r0, [s0 + RP_PANEL_ON]
+    jne r0, 0, .draw
+    set r0, 1
+    st [s0 + RP_PANEL_ON], r0
+    lea r0, repl_panels_setup
+    call repl_puts
+.draw:
+    lea r0, repl_panels_save
+    call repl_puts
+    set s1, 1
+.clear:
+    mov r0, s1
+    set r1, 1
+    call repl_cup
+    lea r0, repl_panels_clear_row
+    call repl_puts
+    add s1, 1
+    jle s1, 7, .clear
+
+    set r0, 1
+    set r1, 1
+    call repl_cup
+    lea r0, repl_color_violet
+    call repl_accent
+    lea r0, repl_panels_header
+    call repl_puts
+    lea r0, repl_color_reset
+    call repl_accent
+
+    ld s3, [s0 + RP_PANEL_WATCH]
+    mov r0, s3
+    call repl_readable
+    jne r0, 0, .memory_ready
+    call repl_default_address
+    mov s3, r0
+    call repl_readable
+.memory_ready:
+    mov s4, r0                             ; bytes readable at s3
+    set r0, 2
+    set r1, 1
+    call repl_cup
+    lea r0, repl_color_cyan
+    call repl_accent
+    lea r0, repl_panels_regs
+    call repl_puts
+    lea r0, repl_color_reset
+    call repl_accent
+    set r0, 2
+    set r1, REPL_PANEL_RIGHT
+    call repl_cup
+    lea r0, repl_color_cyan
+    call repl_accent
+    lea r0, repl_panels_memory
+    call repl_puts
+    lea r0, repl_color_reset
+    call repl_accent
+    mov r0, s3
+    call repl_hex
+
+    set s1, 3
+    set s2, 0
+.row:
+    mov r0, s1
+    set r1, 1
+    call repl_cup
+    mov r0, s2
+    call repl_panel_reg
+    lea r0, repl_reg_sep
+    call repl_puts
+    mov r0, s2
+    add r0, 1
+    call repl_panel_reg
+    mov r0, s1
+    set r1, REPL_PANEL_RIGHT
+    call repl_cup
+    mov r0, s3
+    mov r1, s4
+    jb s4, 8, .bytes
+    set r1, 8
+.bytes:
+    push r1
+    call repl_panel_bytes
+    pop r1
+    add s3, r1
+    sub s4, r1
+    add s2, 2
+    add s1, 1
+    jb s1, 7, .row
+
+    set r0, 7
+    set r1, 1
+    call repl_cup
+    set r0, 31
+    call repl_panel_reg
+    lea r0, repl_reg_sep
+    call repl_puts
+    set r0, 32
+    call repl_panel_reg
+    set r0, 7
+    set r1, REPL_PANEL_RIGHT
+    call repl_cup
+    lea r0, repl_color_muted
+    call repl_accent
+    lea r0, repl_panels_hint
+    call repl_puts
+    lea r0, repl_color_reset
+    call repl_accent
+    lea r0, repl_panels_restore
+    call repl_puts
+    jmp .done
+.hide:
+    call repl_panels_close
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_panels_close() – restore normal scrolling and remove the panel rows.
+repl_panels_close:
+    begin
+    push s0
+    lea r0, repl_state
+    ld r1, [r0 + RP_PANEL_ON]
+    jeq r1, 0, .done
+    set r1, 0
+    st [r0 + RP_PANEL_ON], r1
+    lea r0, repl_panels_reset_scroll
+    call repl_puts
+    set s0, 1
+.clear:
+    mov r0, s0
+    set r1, 1
+    call repl_cup
+    lea r0, repl_panels_clear_row
+    call repl_puts
+    add s0, 1
+    jle s0, 7, .clear
+    lea r0, repl_panels_restore
+    call repl_puts
+.done:
+    pop s0
+    return
+
+; repl_panel_reg(index=r0) – print a register name and saved value.
+repl_panel_reg:
+    begin
+    push s0
+    mov s0, r0
+    mul r0, 5
+    lea r1, repl_reg_names
+    add r0, r1
+    call repl_puts
+    lea r0, repl_reg_sep
+    call repl_puts
+    lea r0, repl_state + RP_REGS
+    shl s0, 3
+    add r0, s0
+    ld r0, [r0 + 0]
+    call repl_hex
+    pop s0
+    return
+
+; repl_panel_bytes(addr=r0, count=r1) – one row of up to eight hex/ASCII bytes.
+repl_panel_bytes:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0
+    mov s1, r1
+    set s2, 0
+    lea s3, repl_state + RP_MATCHES        ; editor candidate scratch is idle
+.loop:
+    jae s2, s1, .write
+    mov r0, s0
+    add r0, s2
+    ld1 r0, [r0 + 0]
+    push r0
+    mov r1, s2
+    mul r1, 3
+    add r1, s3
+    set r2, ' '
+    st1 [r1 + 2], r2
+    set r2, 2
+    call repl_hex_into
+    pop r0
+    jb r0, 32, .dot
+    jb r0, 127, .ascii
+.dot:
+    set r0, '.'
+.ascii:
+    mov r1, s2
+    add r1, s3
+    st1 [r1 + 25], r0
+    add s2, 1
+    jmp .loop
+.write:
+    mov r2, s1
+    mul r2, 3
+    mov r1, s3
+    set r0, 1
+    dev DEV_WRITE
+    lea r0, repl_dump_bar
+    call repl_puts
+    mov r2, s1
+    mov r1, s3
+    add r1, 25
+    set r0, 1
+    dev DEV_WRITE
+    lea r0, repl_panels_bar
+    call repl_puts
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_cup(row=r0, column=r1) – move the cursor to a fixed screen position.
+repl_cup:
+    begin
+    mov r2, ctx
+    add r2, 160
+    set r3, 27
+    st1 [r2 + 0], r3
+    set r3, '['
+    st1 [r2 + 1], r3
+    add r0, '0'
+    st1 [r2 + 2], r0
+    set r3, ';'
+    st1 [r2 + 3], r3
+    set r3, 10
+    mov r4, r1
+    rem r4, r3
+    div r1, r3
+    add r1, '0'
+    add r4, '0'
+    st1 [r2 + 4], r1
+    st1 [r2 + 5], r4
+    set r3, 'H'
+    st1 [r2 + 6], r3
+    set r0, 1
+    mov r1, r2
+    set r2, 7
+    dev DEV_WRITE
+    return
+
+align 4
+repl_panel_options:
+    emit 4, repl_panels_auto - repl_panel_options, 0
+    emit 4, repl_panels_off - repl_panel_options, 0
+    emit 4, repl_panels_on - repl_panel_options, 0
+    emit 4, 0, 0
+repl_panels_usage:
+    emit 1, "Use :panels on, :panels off, or :panels auto.", 10, 0
+repl_panels_narrow:
+    emit 1, "Panels need a terminal at least 96 columns by 18 rows. :regs and :x work at any size.", 10, 0
+repl_panels_auto:
+    emit 1, "auto", 0
+repl_panels_on:
+    emit 1, "on", 0
+repl_panels_off:
+    emit 1, "off", 0
+repl_panels_header:
+    emit 1, "FIAT  /  arm64 native     :tutorial  :help  Tab completes  Ctrl-T panels", 0
+repl_panels_regs:
+    emit 1, "REGISTERS", 0
+repl_panels_memory:
+    emit 1, "MEMORY   ", 0
+repl_panels_hint:
+    emit 1, ":x ADDRESS or PgUp/PgDn to move", 0
+repl_panels_bar:
+    emit 1, "|", 0
+repl_panels_setup:
+    emit 1, 27, "[2J", 27, "[8;r", 27, "[8;1H", 0
+repl_panels_save:
+    emit 1, 27, "7", 0
+repl_panels_restore:
+    emit 1, 27, "8", 0
+repl_panels_reset_scroll:
+    emit 1, 27, "7",27,"[r", 0
+repl_panels_clear_row:
+    emit 1, 27, "[2K", 0
+align 4

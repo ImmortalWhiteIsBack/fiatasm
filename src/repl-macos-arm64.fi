@@ -1,0 +1,249 @@
+; repl-macos-arm64.fi – Darwin execution and terminal ABI for the Fiat REPL.
+;
+; Layer: native AArch64. The functions follow Apple arm64 C ABI and preserve
+; x19..x28 unless the kernel is about to restore the user register state.
+; x18 is reserved. Only the child changes context. Its signal handler uses an
+; alternate stack and sends a snapshot through the shared exchange mapping.
+; Darwin offsets are from the SDK's sys/ucontext.h, mach/arm/_structs.h,
+; signal.h and sys/signal.h. Mach-O libSystem imports live at __DATA + 2048.
+
+let RABI_FORK = 2048
+let RABI_WAITPID = RABI_FORK + 8
+let RABI_MPROTECT = RABI_WAITPID + 8
+let RABI_ICACHE = RABI_MPROTECT + 8
+let RABI_SIGACTION = RABI_ICACHE + 8
+let RABI_SIGALTSTACK = RABI_SIGACTION + 8
+let RABI_RAISE = RABI_SIGALTSTACK + 8
+let RABI_ALARM = RABI_RAISE + 8
+let RABI_ISATTY = RABI_ALARM + 8
+let RABI_TCGETATTR = RABI_ISATTY + 8
+let RABI_TCSETATTR = RABI_TCGETATTR + 8
+let RABI_GETENV = RABI_TCSETATTR + 8
+let RABI_IOCTL = RABI_GETENV + 8
+let RABI_SIGNAL = RABI_IOCTL + 8
+
+
+let DARWIN_SIGUSR1 = 30
+let DARWIN_SIGTRAP = 5
+let DARWIN_SIGILL = 4
+let DARWIN_SIGBUS = 10
+let DARWIN_SIGSEGV = 11
+let DARWIN_SIGFPE = 8
+let DARWIN_SIGALRM = 14
+let DARWIN_SIGINT = 2
+let DARWIN_UC_MCONTEXT = 48
+let DARWIN_MC_THREAD = 16
+let DARWIN_MC_NEON = 288
+let REPL_THREAD = DARWIN_MC_NEON - DARWIN_MC_THREAD
+let REPL_PC = 256
+let REPL_SP = 248
+let REPL_PSTATE = 264
+
+@says "tail-call a dyld-resolved libSystem function with its existing arguments"
+rule repl.os slot
+    macos.load t0, slot
+    br t0
+end
+
+; OS calls use the libSystem signatures and preserve s0..s4.
+repl_fork:
+    repl.os RABI_FORK
+repl_waitpid:
+    repl.os RABI_WAITPID
+repl_protect:
+    repl.os RABI_MPROTECT
+repl_icache:
+    repl.os RABI_ICACHE
+repl_isatty:
+    repl.os RABI_ISATTY
+repl_tcgetattr:
+    repl.os RABI_TCGETATTR
+repl_tcsetattr:
+    repl.os RABI_TCSETATTR
+repl_getenv:
+    repl.os RABI_GETENV
+repl_signal_mode:
+    repl.os RABI_SIGNAL
+
+; repl_map(bytes=r0, prot=r1, shared=r2) -> address or -1. Preserves s0..s4.
+repl_map:
+    mov x3, x2
+    mov x2, x1
+    mov x1, x0
+    mov x0, 0
+    or x3, 0x1000                          ; MAP_ANON plus MAP_PRIVATE or MAP_SHARED
+    mov x4, -1
+    mov x5, 0
+    repl.os MACOS_MMAP
+
+; repl_execute() – enter from a child with IP and stop PC in repl_state.
+; Does not return. Uses the kernel's signal return to restore user state.
+repl_execute:
+    begin
+    set r0, REPL_STACK
+    dev DEV_MEM
+    jlt r0, 0, .fail
+    push r0
+    push r0
+    add x0, xzr, 0                         ; ADD (immediate) uses SP for Rn = 31
+    set r1, REPL_STACK
+    st [r0 + 8], r1
+    set r1, 0
+    st [r0 + 16], r1
+    macos.load t0, RABI_SIGALTSTACK
+    callr t0
+    pop r1
+    pop r1
+    jne r0, 0, .fail
+
+    set r0, DARWIN_SIGUSR1
+    call repl_signal_install
+    set r0, DARWIN_SIGTRAP
+    call repl_signal_install
+    set r0, DARWIN_SIGILL
+    call repl_signal_install
+    set r0, DARWIN_SIGBUS
+    call repl_signal_install
+    set r0, DARWIN_SIGSEGV
+    call repl_signal_install
+    set r0, DARWIN_SIGFPE
+    call repl_signal_install
+    set r0, DARWIN_SIGALRM
+    call repl_signal_install
+    set r0, DARWIN_SIGINT
+    call repl_signal_install
+    set r0, 2
+    macos.load t0, RABI_ALARM
+    callr t0
+    set r0, DARWIN_SIGUSR1
+    macos.load t0, RABI_RAISE
+    callr t0
+.fail:
+    set r0, 2
+    dev DEV_EXIT
+
+; repl_signal_install(signo=r0) – install SA_SIGINFO | SA_ONSTACK. Preserves s0..s4.
+repl_signal_install:
+    begin
+    lea r1, repl_signal
+    push r1
+    add x1, xzr, 0                         ; ADD (immediate) uses SP for Rn = 31
+    set r2, (0x41 << 32)                    ; sigset_t = 0, sa_flags = 0x41
+    st [r1 + 8], r2
+    set r2, 0
+    macos.load t0, RABI_SIGACTION
+    callr t0
+    pop r1
+    jeq r0, 0, .ok
+    set r0, 2
+    dev DEV_EXIT
+.ok:
+    return
+
+; repl_signal(signo=x0, siginfo=x1, ucontext=x2) – signal handler.
+; Returns only when handing control to the cell. The stop trap saves the
+; completed state. Other signals publish a PC without committing anything.
+repl_signal:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r0
+    ld s1, [r2 + DARWIN_UC_MCONTEXT]
+    add s1, DARWIN_MC_THREAD
+    lea s2, repl_state
+    jne s0, DARWIN_SIGUSR1, .stop
+
+    ; Preserve Darwin's reserved x18 and non-NZCV PSTATE bits.
+    ld r0, [s1 + 18*8]
+    push r0
+    ld4 r0, [s1 + REPL_PSTATE]
+    and r0, 0x0fffffff
+    push r0
+    mov r0, s1
+    mov r1, s2
+    add r1, RP_REGS
+    set r2, REPL_REGS
+    call mem_copy
+    pop r0
+    ld4 r1, [s1 + REPL_PSTATE]
+    and r1, 0xf0000000
+    or r0, r1
+    st4 [s1 + REPL_PSTATE], r0
+    pop r0
+    st [s1 + 18*8], r0
+    ld r0, [s2 + RP_ENTRY]
+    st [s1 + REPL_PC], r0
+    pop s2
+    pop s1
+    pop s0
+    return
+
+.stop:
+    ld r0, [s1 + REPL_PC]
+    ld r1, [s2 + RP_EXCHANGE]
+    st [r1 + RX_PC], r0
+    st [r1 + RX_STATUS], s0
+    jne s0, DARWIN_SIGTRAP, .exit
+    ld r2, [s2 + RP_STOP]
+    jne r0, r2, .exit
+
+    mov r0, r1
+    add r0, RX_REGS
+    mov r1, s1
+    set r2, REPL_REGS
+    call mem_copy
+    ld r0, [s2 + RP_EXCHANGE]
+    add r0, RX_BYTES
+    ld r1, [s2 + RP_IMAGE]
+    ld r2, [s2 + RP_LIMIT]
+    call mem_copy
+    ld r0, [s2 + RP_EXCHANGE]
+    set r1, RX_STACK
+    add r0, r1
+    ld r1, [s2 + RP_STACK]
+    set r2, REPL_STACK
+    call mem_copy
+    ld r0, [s2 + RP_EXCHANGE]
+    set r1, 0
+    st [r0 + RX_STATUS], r1
+.exit:
+    ; The signal may have interrupted code with arbitrary callee-saved regs,
+    ; including ctx. Use libSystem directly.
+    set r0, 0
+    repl.os MACOS_EXIT
+
+; One trap word appended after a successfully assembled executable cell.
+@from "Arm Architecture Reference Manual DDI 0487, C6.2 BRK (Break instruction)"
+repl_trap_word:
+    emit 4, 0xd4200000
+
+let repl_state = macho.data + 4096
+
+; repl_columns() -> r0 width, r1 height (80,0 on error). Preserves s0..s4.
+; Darwin ioctl is variadic. The winsize pointer is passed on the stack.
+repl_columns:
+    begin
+    set r0, 0
+    push r0
+    add x2, xzr, 0
+    push r2
+    set r1, 0x40087468                      ; TIOCGWINSZ, Darwin sys/ttycom.h
+    macos.load t0, RABI_IOCTL
+    callr t0
+    pop r1
+    pop r1
+    jne r0, 0, .default
+    mov r2, r1
+    and r2, 0xffff
+    shr r1, 16
+    and r1, 0xffff
+    jb r1, 20, .default
+    jae r1, 1000, .default
+    mov r0, r1
+    mov r1, r2
+    return
+.default:
+    set r0, 80
+    set r1, 0
+    return

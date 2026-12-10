@@ -2,6 +2,8 @@
 
 Newest first. Date, what, why, what would change it.
 
+- 2026-12-10. Build the native REPL as a Fiat assembly host over the self-hosted core. Child processes settle prospective cells and run native code. The parent commits code only after a byte-prefix check, and commits register and writable-memory changes only at the expected stop trap. The Darwin adapter uses signal contexts so the REPL can restore flags and SIMD state without reserving a user register. Revisit the execution adapter for additional hosts and guest ISAs (`#46`).
+
 - 2026-12-10. Add source-level `with "path"` overlay directive (`SPEC.md` §§3, 12). Lets a `.fi` file apply tuning/peephole overlays directly without requiring CLI `--with`; CLI `--with` still outranks source `with`, which outranks all normal program rules (including ones defined later). Reuses the existing overlay loader (`SYM_OVER`/`RULE_OVER`).
 - 2026-12-10. Use one AArch64 Lira core on Linux and macOS. The Mach-O image binds libSystem at load time and the macOS adapter implements the existing device ABI. Use system `codesign` with a fixed identifier and no timestamp after assembly. Revisit an in-repo signer if a signed cross-build from Linux becomes a requirement.
 - 2026-12-10. Keep `lib/elf.fi` (single minimal segment) for the <= 32 KB self-hosted core binary and add `lib/elf-seg.fi` (page-aligned R/RX/RW `PT_LOAD` + real `.bss` + section headers) and `lib/elf-obj.fi` (relocatable `ET_REL` `.o` using ghost memory tables). Page-aligning three segments adds ~8 KB of zero padding, which would push `build/fiat-x64` (26.9 KB) over the 32 KB M2 budget.

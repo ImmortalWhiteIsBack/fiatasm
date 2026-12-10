@@ -1,0 +1,586 @@
+; repl-inspect.fi – debugger-style views of a settled Fiat world and live memory.
+;
+; Layer: portable Lira. Queries run in the assembler child. Memory reads are
+; bounded by the committed image and stack. Register views use the last
+; successful snapshot. All functions preserve s0..s4.
+
+; repl_query(mode=r0, text=r1) -> r0 (0 success, 1 diagnostic).
+repl_query:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0
+    mov s1, r1
+    ld r0, [ctx + CTX_REPL_SOURCE]
+    st [ctx + CTX_AT_FILE], r0
+    set r0, 0
+    st [ctx + CTX_AT_LINE], r0
+    jeq s0, REPL_SYMBOLS, .symbols
+    mov r0, s1
+    call cstr_len
+    mov r1, s1
+    add r1, r0
+    mov r0, s1
+    lea r2, repl_root
+    set r3, 0
+    mov r4, ctx
+    add r4, 200
+    call lex_line
+    mov s1, r0
+    ld s2, [ctx + 200]                     ; token count
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, VAL_SIZE
+    call arena_alloc
+    mov s3, r0
+    jeq s0, REPL_FIELD, .field
+
+    jne s2, 0, .tokens
+    jne s0, REPL_MEMORY, .bad_expr
+    call repl_default_address
+    set r1, 64
+    call repl_dump
+    jmp .done
+.tokens:
+    ; Resolve debugger tokens before passing the expression to Fiat.
+    mov r0, s1
+    mov r1, s2
+    call repl_debug_tokens
+    mov s2, r0
+    jeq s2, -2, .fail
+    jlt s2, 1, .bad_expr
+    jeq s0, REPL_MEMORY, .split
+    jeq s0, REPL_INSPECT, .split
+    mov r0, s1
+    mov r1, s2
+    mov r2, s3
+    call eval_span
+    ld r0, [s3 + VAL_ST]
+    jne r0, VAL_INT, .bad_expr
+    ld r0, [ctx + CTX_ERRS + BUF_LEN]
+    jne r0, 0, .bad_expr
+    ld r0, [s3 + VAL_V]
+    call repl_hex
+    lea r0, str_nl
+    call repl_puts
+    jmp .ok
+
+.split:
+    set r0, 0
+    st [ctx + 200], r0
+    mov r0, s1
+    mov r1, s2
+    mov r2, ctx
+    add r2, 200
+    mov r3, ctx
+    add r3, 208
+    mov r4, ctx
+    add r4, 216
+    call span_item
+    ld s4, [ctx + 200]
+    ld r0, [ctx + 208]
+    ld r1, [ctx + 216]
+    mov r2, s3
+    call eval_span
+    ld r0, [s3 + VAL_ST]
+    jne r0, VAL_INT, .bad_expr
+    ld r0, [s3 + VAL_V]
+    push r0
+    jeq s0, REPL_INSPECT, .inspect_field
+    set r1, 64
+    jgt s4, s2, .dump
+    mov r0, s4
+    mul r0, TOK_SIZE
+    add r0, s1
+    mov r1, s2
+    sub r1, s4
+    mov r2, s3
+    call eval_span
+    ld r0, [s3 + VAL_ST]
+    jne r0, VAL_INT, .bad_count
+    ld r1, [s3 + VAL_V]
+.dump:
+    pop r0
+    ld r2, [ctx + CTX_ERRS + BUF_LEN]
+    jne r2, 0, .bad_expr
+    call repl_dump
+    jmp .done
+.bad_count:
+    pop r0
+    jmp .bad_expr
+.inspect_field:
+    ld r0, [ctx + CTX_ERRS + BUF_LEN]
+    jne r0, 0, .bad_field
+    sub s2, s4
+    mov r0, s4
+    mul r0, TOK_SIZE
+    add s1, r0
+    ; Fall through with the base address on the stack.
+
+.field:
+    jne s2, 1, .bad_field
+    ld r0, [s1 + TOK_K]
+    jne r0, TOK_ID_K, .bad_field
+    ld s4, [s1 + TOK_V]
+    ld r0, [s4 + SYM_VAL + VAL_CLS]
+    jeq r0, 0, .bad_field
+    ld r0, [r0 + SYM_NAME]
+    lea r1, repl_class_field
+    call cstr_eq
+    jeq r0, 0, .bad_field
+    lea r0, repl_fld_off
+    set r1, 7
+    call sym_intern
+    ld r1, [s4 + SYM_VAL + VAL_V]
+    mov r2, s3
+    call gmem_read
+    ld r0, [s3 + VAL_ST]
+    jne r0, VAL_INT, .bad_field
+    ld r0, [s3 + VAL_V]
+    push r0
+    lea r0, repl_fld_size
+    set r1, 8
+    call sym_intern
+    ld r1, [s4 + SYM_VAL + VAL_V]
+    mov r2, s3
+    call gmem_read
+    pop r0
+    ld r1, [s3 + VAL_ST]
+    jne r1, VAL_INT, .bad_field
+    jeq s0, REPL_INSPECT, .inspect
+    push r0
+    lea r0, repl_offset_label
+    call repl_puts
+    pop r0
+    call repl_hex
+    lea r0, repl_width_label
+    call repl_puts
+    ld r0, [s3 + VAL_V]
+    call repl_hex
+    lea r0, str_nl
+    call repl_puts
+    jmp .ok
+.inspect:
+    pop r1
+    add r0, r1
+    ld r1, [s3 + VAL_V]
+    call repl_dump
+    jmp .done
+.symbols:
+    mov r0, s1
+    call repl_symbols
+    jmp .ok
+.bad_field:
+    jne s0, REPL_INSPECT, .field_error
+    pop r0
+.field_error:
+    lea r0, repl_msg_field
+    jmp .error
+.bad_expr:
+    ld r2, [ctx + CTX_ERRS + BUF_LEN]
+    jeq r2, 0, .unknown
+    ld r1, [ctx + CTX_ERRS + BUF_DATA]
+    set r0, 2
+    dev DEV_WRITE
+    jmp .fail
+.unknown:
+    lea r0, repl_msg_expr
+.error:
+    call write_cstr_err
+.fail:
+    set r0, 1
+    jmp .done
+.ok:
+    set r0, 0
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_debug_tokens(tokens=r0, n=r1) -> r0 new token count or -1.
+; Compact $register and @region pairs. Other tokens retain Fiat semantics.
+repl_debug_tokens:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0                            ; read
+    mov s1, r0                            ; write
+    mov s2, r1                            ; remaining
+    set s3, 0                             ; result count
+.loop:
+    jeq s2, 0, .end
+    ld r0, [s0 + TOK_K]
+    jne r0, TOK_OP_K, .plain
+    ld r0, [s0 + TOK_V]
+    ld r1, [ctx + CTX_OP_DOLLAR]
+    jeq r0, r1, .register
+    ld r1, [ctx + CTX_KW_AT]
+    jne r0, r1, .plain
+    jle s2, 1, .bad
+    ld r0, [s0 + TOK_SIZE + TOK_K]
+    jeq r0, TOK_NUM_K, .relative
+    jne r0, TOK_ID_K, .bad
+    ld r0, [s0 + TOK_SIZE + TOK_V]
+    ld r0, [r0 + SYM_NAME]
+    call repl_alias_lookup
+    jeq r0, 0, .bad_map
+    mov r1, r0
+    jmp .value
+.relative:
+    lea r0, repl_state
+    ld r0, [r0 + RP_IMAGE]
+    ld r1, [s0 + TOK_SIZE + TOK_V]
+    add r1, r0
+    jmp .value
+.register:
+    jle s2, 1, .bad
+    ld r0, [s0 + TOK_SIZE + TOK_K]
+    jne r0, TOK_ID_K, .bad
+    ld r0, [s0 + TOK_SIZE + TOK_V]
+    call repl_reg_offset
+    jlt r0, 0, .bad
+    lea r1, repl_state + RP_REGS
+    add r1, r0
+    ld r1, [r1 + 0]
+    jne r0, REPL_PSTATE, .value
+    shr r1, 28
+    and r1, 15
+.value:
+    st [s1 + TOK_V], r1
+    set r0, TOK_NUM_K
+    st [s1 + TOK_K], r0
+    add s0, TOK_SIZE
+    sub s2, 1
+    jmp .next
+.plain:
+    jeq s0, s1, .next
+    mov r0, s1
+    mov r1, s0
+    set r2, TOK_SIZE
+    call mem_copy
+.next:
+    add s0, TOK_SIZE
+    add s1, TOK_SIZE
+    sub s2, 1
+    add s3, 1
+    jmp .loop
+.bad:
+    set s3, -1
+    jmp .end
+.bad_map:
+    lea r0, repl_msg_alias
+    call write_cstr_err
+    call repl_maps
+    set s3, -2
+.end:
+    mov r0, s3
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_reg_offset(sym=r0) -> snapshot byte offset or -1.
+repl_reg_offset:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    ld s1, [s0 + SYM_NAME]
+    lea r1, repl_reg_sp
+    mov r0, s1
+    call cstr_eq
+    jne r0, 0, .sp
+    lea r1, repl_reg_pc
+    mov r0, s1
+    call cstr_eq
+    jne r0, 0, .pc
+    lea r1, repl_reg_nzcv
+    mov r0, s1
+    call cstr_eq
+    jne r0, 0, .nzcv
+    ld r0, [s0 + SYM_ROUND]
+    ld r1, [ctx + CTX_ROUND]
+    jne r0, r1, .bad
+    ld r0, [s0 + SYM_VAL + VAL_CLS]
+    jeq r0, 0, .bad
+    ld r0, [r0 + SYM_NAME]
+    lea r1, repl_class_reg
+    call cstr_eq
+    jeq r0, 0, .bad
+    ld r0, [s0 + SYM_VAL + VAL_V]
+    jae r0, 31, .bad
+    shl r0, 3
+    jmp .done
+.sp:
+    set r0, REPL_SP
+    jmp .done
+.pc:
+    set r0, REPL_PC
+    jmp .done
+.nzcv:
+    set r0, REPL_PSTATE
+    jmp .done
+.bad:
+    set r0, -1
+.done:
+    pop s1
+    pop s0
+    return
+
+; repl_symbols(prefix=r0) – print names in the final round matching prefix.
+repl_symbols:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0
+    call cstr_len
+    mov s1, r0
+    set r0, 0
+    st [ctx + 248], r0
+    ld s2, [ctx + CTX_SYMTAB]
+    mov s3, s2
+    set r0, 8*SYMTAB_N
+    add s3, r0
+.bucket:
+    jae s2, s3, .done
+    ld s4, [s2 + 0]
+.sym:
+    jeq s4, 0, .next_bucket
+    ld r0, [s4 + SYM_ROUND]
+    ld r1, [ctx + CTX_ROUND]
+    jne r0, r1, .next
+    jne s1, 0, .prefix
+    ld r0, [s4 + SYM_VAL + VAL_K]
+    jne r0, 1, .next
+.prefix:
+    ld r0, [s4 + SYM_LEN]
+    jb r0, s1, .next
+    ld r0, [s4 + SYM_NAME]
+    ld1 r1, [r0 + 0]
+    jeq r1, '~', .next
+    jeq r1, '^', .next
+    mov r1, s0
+    mov r2, s1
+    call mem_eq
+    jeq r0, 0, .next
+    ld r0, [s4 + SYM_NAME]
+    call repl_puts
+    lea r0, repl_reg_sep
+    call repl_puts
+    ld r0, [s4 + SYM_VAL + VAL_V]
+    call repl_hex
+    lea r0, str_nl
+    call repl_puts
+    set r0, 1
+    st [ctx + 248], r0
+.next:
+    ld s4, [s4 + SYM_NEXT]
+    jmp .sym
+.next_bucket:
+    add s2, 8
+    jmp .bucket
+.done:
+    ld r0, [ctx + 248]
+    jne r0, 0, .return
+    lea r0, repl_msg_no_symbols
+    call repl_puts
+.return:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_dump(addr=r0, bytes=r1) -> r0 (0 shown, 1 outside a readable range).
+repl_dump:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0
+    mov s1, r1
+    jlt s1, 1, .bad_size
+    jgt s1, 4096, .bad_size
+    call repl_readable
+    jb r0, s1, .bad
+    lea r2, repl_state
+    ld r2, [r2 + RP_EXCHANGE]
+    st [r2 + RX_VIEW], s0
+.row:
+    jeq s1, 0, .ok
+    mov r0, s0
+    call repl_hex
+    lea r0, repl_reg_sep
+    call repl_puts
+    set s2, 0
+    mov s3, ctx
+    add s3, 192
+    lea s4, repl_state + RP_HIST_DRAFT
+.hex:
+    jae s2, 16, .display
+    mov r0, s2
+    shl r0, 1
+    add r0, s2
+    add r0, s3
+    set r1, ' '
+    st1 [r0 + 0], r1
+    st1 [r0 + 1], r1
+    st1 [r0 + 2], r1
+    jae s2, s1, .next
+    mov r1, r0
+    mov r2, s0
+    add r2, s2
+    ld1 r0, [r2 + 0]
+    push r0
+    set r2, 2
+    call repl_hex_into
+    pop r0
+    jb r0, 32, .dot
+    jb r0, 127, .char
+.dot:
+    set r0, '.'
+.char:
+    mov r1, s4
+    add r1, s2
+    st1 [r1 + 0], r0
+.next:
+    add s2, 1
+    jmp .hex
+.display:
+    set r0, 1
+    mov r1, s3
+    set r2, 48
+    dev DEV_WRITE
+    lea r0, repl_dump_bar
+    call repl_puts
+    set s2, 16
+    jae s1, s2, .count
+    mov s2, s1
+.count:
+    set r0, 1
+    mov r1, s4
+    mov r2, s2
+    dev DEV_WRITE
+    lea r0, repl_dump_tail
+    call repl_puts
+    add s0, s2
+    sub s1, s2
+    jmp .row
+.bad:
+    lea r0, repl_msg_range
+    call repl_puts
+    mov r0, s0
+    call repl_hex
+    lea r0, repl_msg_range_hint
+    call repl_puts
+    call repl_maps
+    set r0, 1
+    jmp .done
+.bad_size:
+    lea r0, repl_msg_count
+    call write_cstr_err
+    set r0, 1
+    jmp .done
+.ok:
+    set r0, 0
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_print_regs() – print the last completed native register snapshot.
+repl_print_regs:
+    begin
+    push s0
+    push s1
+    push s2
+    set s0, 0
+    lea s1, repl_reg_names
+    lea s2, repl_state + RP_REGS
+.loop:
+    mov r0, s1
+    call repl_puts
+    lea r0, repl_reg_sep
+    call repl_puts
+    ld r0, [s2 + 0]
+    jne s0, 33, .value
+    shr r0, 28
+    and r0, 15
+.value:
+    call repl_hex
+    lea r0, str_nl
+    call repl_puts
+    add s0, 1
+    add s1, 5
+    add s2, 8
+    jb s0, 34, .loop
+    pop s2
+    pop s1
+    pop s0
+    return
+
+repl_msg_expr:
+    emit 1, "Expected a known expression, such as :p 2 + 3 or :p $r0. Try :symbols for labels.", 10, 0
+repl_msg_field:
+    emit 1, "Expected a known struct field. Try :offset Type.field or :field label, Type.field.", 10, 0
+repl_msg_range:
+    emit 1, "Cannot read the requested range at ", 0
+repl_msg_range_hint:
+    emit 1, ". Try :x, :x @stack, or :x @0 for an image offset.", 10, 0
+repl_msg_count:
+    emit 1, "Choose a byte count from 1 to 4096. Example: :x @stack, 16", 10, 0
+repl_msg_alias:
+    emit 1, "That map alias is unavailable. Try :x @stack or press Tab after :x.", 10, 0
+repl_msg_no_symbols:
+    emit 1, "No matching names. Try :symbols PREFIX or define a label in a :data or :code cell.", 10, 0
+repl_offset_label:
+    emit 1, "offset  ", 0
+repl_width_label:
+    emit 1, "  size  ", 0
+repl_reg_sep:
+    emit 1, "  ", 0
+repl_dump_bar:
+    emit 1, " |", 0
+repl_dump_tail:
+    emit 1, "|", 10, 0
+repl_class_field:
+    emit 1, "field", 0
+repl_class_reg:
+    emit 1, "reg", 0
+repl_fld_off:
+    emit 1, "fld_off", 0
+repl_fld_size:
+    emit 1, "fld_size", 0
+repl_reg_sp:
+    emit 1, "sp", 0
+repl_reg_pc:
+    emit 1, "pc", 0
+repl_reg_nzcv:
+    emit 1, "nzcv", 0
+repl_reg_names:
+    emit 1, "x0",0,0,0, "x1",0,0,0, "x2",0,0,0, "x3",0,0,0, "x4",0,0,0
+    emit 1, "x5",0,0,0, "x6",0,0,0, "x7",0,0,0, "x8",0,0,0, "x9",0,0,0
+    emit 1, "x10",0,0, "x11",0,0, "x12",0,0, "x13",0,0, "x14",0,0
+    emit 1, "x15",0,0, "x16",0,0, "x17",0,0, "x18",0,0, "x19",0,0
+    emit 1, "x20",0,0, "x21",0,0, "x22",0,0, "x23",0,0, "x24",0,0
+    emit 1, "x25",0,0, "x26",0,0, "x27",0,0, "x28",0,0, "x29",0,0
+    emit 1, "x30",0,0, "sp",0,0,0, "pc",0,0,0, "nzcv",0
+align 4

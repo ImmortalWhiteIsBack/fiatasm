@@ -1206,6 +1206,21 @@ exec_node:
 
 ; ---- `org E` ----
 .do_org:
+    if known(repl_build[0])
+        ld r0, [ctx + CTX_REPL_SOURCE]
+        jeq r0, 0, .org_allowed
+        ld r1, [ctx + CTX_AT_FILE]
+        jne r0, r1, .org_repl
+        ld r0, [ctx + CTX_AT_LINE]
+        jne r0, 1, .org_repl
+        ld1 r0, [s3 + 0]
+        jeq r0, 0, .org_allowed
+.org_repl:
+        lea r0, repl_msg_org
+        call err_msg
+        jmp .exit
+.org_allowed:
+    end
     add s0, TOK_SIZE
     sub s1, 1
     mov r0, ctx

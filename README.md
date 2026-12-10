@@ -33,6 +33,29 @@ To assemble a Mach-O source directly, sign the output before running it. For exa
 codesign --force --sign - --timestamp=none --identifier fiatasm build/fiat-local
 ```
 
+### Native REPL
+
+```sh
+make repl
+./build/fiat-repl
+```
+
+The Apple silicon REPL is written in Fiat assembly and built by the self-hosted assembler. It ships with the AArch64, Lira, and types libraries. Enter assembles and runs one cell. Registers, flags, the stack, and writable data persist after a successful run.
+Cells execute with your user privileges. Fault rollback covers the session's register and memory state.
+
+```text
+set r0, 40
+add r0, 2
+:p $r0
+:x @stack, 16
+:rule mov*
+```
+
+- Wide terminals show live register and hex/ASCII memory panels. Ctrl-T toggles them. Page Up and Page Down move the memory view, and a successful `:x ADDRESS` selects a new address.
+- Tab completes commands, instruction names, operands, labels, and rule names. Press Tab after `:x ` for the available memory aliases. `:maps` shows the actual address ranges, and `:help x` explains address syntax.
+- Use `:begin` for a multiline cell, then `:run`, `:code`, or `:data`. Bracketed paste stages assembly for review with `:show`. `:offset Type.field` shows layout, and `:field label, Type.field` reads the field.
+- `:rule NAME` shows every definition for that head. Use `*` or `?` to match several heads. `:tutorial ?` lists runnable lessons.
+
 ## Repository
 
 | Path | What |
