@@ -27,3 +27,10 @@ Recurring pitfalls and their recoveries. Read before starting work; add an entry
 - **Memoized ratchet floors must be stored relative to the cell, not by absolute cell index.** In `seed/fiat0.c` `--session`, storing `Sym*` (`^<cell>.0`) in a memo entry leaked ratchet floors onto unrelated cells whenever an edit shifted cell indices.
   - Do: store only the invocation suffix (`.0`, `.0.1`) in memo entries and resolve `^<current_cell><suffix>` on replay; in `--probe`, reset all floors touched during a probe before the next query.
   - Learned during post-M2 `seed/lab.py` retirement.
+
+- **An untyped wildcard pattern `v` silently matches a register of another class as an integer.** Because every register is a typed integer (`let rax : reg = 0`), a general rule like `rule mov d:reg32, v` silently matched `mov eax, rax` as `mov eax, 0` until explicit `assert 0` mismatch guards were added (`rule mov d:reg32, s:reg => assert 0, ...`).
+  - Do: add explicit class-mismatch rejection rules for every immediate-taking instruction with multiple register widths, and include negative cases in `spikes/isa_diff.py`.
+  - Learned during M4 (`lib/x64.fi`).
+
+- **Check native library register names against Lira's `r0`–`r6` / `s0`–`s4` before finalizing.** Naming AArch64 32-bit FP registers `s0`–`s31` broke `lib/lira-a64.fi` (`s0 decreed twice`). Naming them `f0`–`f31` (alongside `d0`–`d31`) avoids the collision cleanly.
+  - Learned during M4 (`lib/a64.fi`).

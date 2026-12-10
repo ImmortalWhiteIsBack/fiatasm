@@ -1,19 +1,25 @@
-; a64.fi – AArch64 (ARMv8-A, A64) native instruction subset, by decree.
+; a64.fi – AArch64 (ARMv8-A, A64) native instruction set, by decree.
 ;
 ; Layer: native target rules. Usable directly by hand or underneath `lira-a64.fi`.
-; Breadth: minimal subset for Lira lowering and spikes; full ISA lands in PLAN M4.
+; Coverage (PLAN M4):
+;   - 64-bit GPRs (`reg`: x0..x30, xzr), 32-bit GPRs (`wreg`: w0..w30, wzr),
+;     64-bit scalar FP (`freg`: d0..d31), 32-bit scalar FP (`sreg`: s0..s31)
+;   - Full load/store forms: scaled/unscaled/wide, `ldp`/`stp`, pre/post-index,
+;     sign-extending (`ldrsb`/`ldrsh`/`ldrsw`), halfword (`ldrh`/`strh`), register-offset
+;   - ALU, logical bitmask immediates, variable shifts, bit ops (`clz`/`rbit`/`rev`)
+;   - Conditional select (`csel.*`, `cset.*`), bitfield (`ubfx`/`sbfx`/`bfi`), `adrp`/`add.lo12`
+;   - LSE atomics (`ldaddal`, `swpal`, `casal`) and `dmb.ish`
+;   - Scalar floating-point (`fmov`, `fldr`/`fstr`, `fadd`/`fsub`/`fmul`/`fdiv`/`fsqrt`/`fcmp`, converts)
 ;
 ; Conventions & invariants:
 ;   - All instructions are fixed 32-bit little-endian words (4-byte aligned).
 ;     Data embedded in code must be followed by `align 4` before instructions.
-;   - Registers are decreed with class `reg` (encoding 0..31; 31 is XZR in most
-;     data-processing instructions and SP in base-address / stack forms).
 ;   - `x16` and `x17` (IP0/IP1) are reserved as lowering scratch for wide offsets
 ;     and immediates that do not fit in a single instruction.
 ;   - `push` and `pop` adjust `sp` by 16 bytes per register to preserve AArch64's
 ;     mandatory 16-byte stack alignment at all times.
 
-; ---- 64-bit general-purpose registers (encoding 0..31) ----
+; ---- 64-bit general-purpose registers (class `reg`, encoding 0..31) ----
 
 let x0  : reg = 0
 let x1  : reg = 1
@@ -47,6 +53,113 @@ let x28 : reg = 28
 let x29 : reg = 29
 let x30 : reg = 30
 let xzr : reg = 31
+
+; ---- 32-bit general-purpose registers (class `wreg`, encoding 0..31) ----
+
+let w0  : wreg = 0
+let w1  : wreg = 1
+let w2  : wreg = 2
+let w3  : wreg = 3
+let w4  : wreg = 4
+let w5  : wreg = 5
+let w6  : wreg = 6
+let w7  : wreg = 7
+let w8  : wreg = 8
+let w9  : wreg = 9
+let w10 : wreg = 10
+let w11 : wreg = 11
+let w12 : wreg = 12
+let w13 : wreg = 13
+let w14 : wreg = 14
+let w15 : wreg = 15
+let w16 : wreg = 16
+let w17 : wreg = 17
+let w18 : wreg = 18
+let w19 : wreg = 19
+let w20 : wreg = 20
+let w21 : wreg = 21
+let w22 : wreg = 22
+let w23 : wreg = 23
+let w24 : wreg = 24
+let w25 : wreg = 25
+let w26 : wreg = 26
+let w27 : wreg = 27
+let w28 : wreg = 28
+let w29 : wreg = 29
+let w30 : wreg = 30
+let wzr : wreg = 31
+
+; ---- 64-bit scalar FP registers (class `freg`, encoding 0..31) ----
+
+let d0  : freg = 0
+let d1  : freg = 1
+let d2  : freg = 2
+let d3  : freg = 3
+let d4  : freg = 4
+let d5  : freg = 5
+let d6  : freg = 6
+let d7  : freg = 7
+let d8  : freg = 8
+let d9  : freg = 9
+let d10 : freg = 10
+let d11 : freg = 11
+let d12 : freg = 12
+let d13 : freg = 13
+let d14 : freg = 14
+let d15 : freg = 15
+let d16 : freg = 16
+let d17 : freg = 17
+let d18 : freg = 18
+let d19 : freg = 19
+let d20 : freg = 20
+let d21 : freg = 21
+let d22 : freg = 22
+let d23 : freg = 23
+let d24 : freg = 24
+let d25 : freg = 25
+let d26 : freg = 26
+let d27 : freg = 27
+let d28 : freg = 28
+let d29 : freg = 29
+let d30 : freg = 30
+let d31 : freg = 31
+
+; ---- 32-bit scalar FP registers (class `sreg`, encoding 0..31) ----
+; Named `f0`..`f31` (single-precision float) rather than `s0`..`s31` so they do
+; not collide with Lira's callee-saved `s0`..`s4` registers in `lib/lira-a64.fi`.
+
+let f0  : sreg = 0
+let f1  : sreg = 1
+let f2  : sreg = 2
+let f3  : sreg = 3
+let f4  : sreg = 4
+let f5  : sreg = 5
+let f6  : sreg = 6
+let f7  : sreg = 7
+let f8  : sreg = 8
+let f9  : sreg = 9
+let f10 : sreg = 10
+let f11 : sreg = 11
+let f12 : sreg = 12
+let f13 : sreg = 13
+let f14 : sreg = 14
+let f15 : sreg = 15
+let f16 : sreg = 16
+let f17 : sreg = 17
+let f18 : sreg = 18
+let f19 : sreg = 19
+let f20 : sreg = 20
+let f21 : sreg = 21
+let f22 : sreg = 22
+let f23 : sreg = 23
+let f24 : sreg = 24
+let f25 : sreg = 25
+let f26 : sreg = 26
+let f27 : sreg = 27
+let f28 : sreg = 28
+let f29 : sreg = 29
+let f30 : sreg = 30
+let f31 : sreg = 31
 
 ; ---- Internal encoding helpers ----
 
@@ -91,24 +204,79 @@ rule a.mem op, uop, sh, r, b, o
     emit 4, op|(x16<<5)|r
 end
 
-; ---- Data movement ----
+; ---- Data movement (loads, stores, pairs, pre/post-index, addressing) ----
 
 @says "register copy: ORR Xd, XZR, Xs"
 @from "Arm ARM A-profile, C6.2 MOV (register)"
 rule mov d:reg, s:reg => a.rrr 0xAA000000, d, 31, s
 
 @from "Arm ARM A-profile, C6.2 LDR / LDUR (64-bit)"
-rule ldr  d:reg, [b:reg + o] => a.mem 0xF9400000, 0xF8400000, 3, d, b, o
+rule ldr   d:reg, [b:reg + o] => a.mem 0xF9400000, 0xF8400000, 3, d, b, o
 @from "Arm ARM A-profile, C6.2 LDR / LDUR (32-bit, zero-extends to 64-bit)"
-rule ldr4 d:reg, [b:reg + o] => a.mem 0xB9400000, 0xB8400000, 2, d, b, o
+rule ldr4  d:reg, [b:reg + o] => a.mem 0xB9400000, 0xB8400000, 2, d, b, o
+@from "Arm ARM A-profile, C6.2 LDRH / LDURH (16-bit, zero-extends to 64-bit)"
+rule ldrh  d:reg, [b:reg + o] => a.mem 0x79400000, 0x78400000, 1, d, b, o
 @from "Arm ARM A-profile, C6.2 LDRB / LDURB (8-bit, zero-extends to 64-bit)"
-rule ldrb d:reg, [b:reg + o] => a.mem 0x39400000, 0x38400000, 0, d, b, o
+rule ldrb  d:reg, [b:reg + o] => a.mem 0x39400000, 0x38400000, 0, d, b, o
+@from "Arm ARM A-profile, C6.2 LDRSW / LDURSW (32-bit sign-extended to 64-bit)"
+rule ldrsw d:reg, [b:reg + o] => a.mem 0xB9800000, 0xB8800000, 2, d, b, o
+@from "Arm ARM A-profile, C6.2 LDRSH / LDURSH (16-bit sign-extended to 64-bit)"
+rule ldrsh d:reg, [b:reg + o] => a.mem 0x79800000, 0x78800000, 1, d, b, o
+@from "Arm ARM A-profile, C6.2 LDRSB / LDURSB (8-bit sign-extended to 64-bit)"
+rule ldrsb d:reg, [b:reg + o] => a.mem 0x39800000, 0x38800000, 0, d, b, o
 @from "Arm ARM A-profile, C6.2 STR / STUR (64-bit)"
-rule str  s:reg, [b:reg + o] => a.mem 0xF9000000, 0xF8000000, 3, s, b, o
+rule str   s:reg, [b:reg + o] => a.mem 0xF9000000, 0xF8000000, 3, s, b, o
 @from "Arm ARM A-profile, C6.2 STR / STUR (32-bit)"
-rule str4 s:reg, [b:reg + o] => a.mem 0xB9000000, 0xB8000000, 2, s, b, o
+rule str4  s:reg, [b:reg + o] => a.mem 0xB9000000, 0xB8000000, 2, s, b, o
+@from "Arm ARM A-profile, C6.2 STRH / STURH (16-bit)"
+rule strh  s:reg, [b:reg + o] => a.mem 0x79000000, 0x78000000, 1, s, b, o
 @from "Arm ARM A-profile, C6.2 STRB / STURB (8-bit)"
-rule strb s:reg, [b:reg + o] => a.mem 0x39000000, 0x38000000, 0, s, b, o
+rule strb  s:reg, [b:reg + o] => a.mem 0x39000000, 0x38000000, 0, s, b, o
+
+@says "64-bit register-offset load: LDR Xt, [Xn, Xm]"
+@from "Arm ARM A-profile, C6.2 LDR (register)"
+rule ldr d:reg, [b:reg + i:reg] => emit 4, 0xF8606800|(i<<16)|(b<<5)|d
+@says "64-bit register-offset store: STR Xt, [Xn, Xm]"
+@from "Arm ARM A-profile, C6.2 STR (register)"
+rule str s:reg, [b:reg + i:reg] => emit 4, 0xF8206800|(i<<16)|(b<<5)|s
+
+@says "load pair of 64-bit registers: LDP Xt1, Xt2, [Xn, #imm] (8-byte aligned, -512..504)"
+@from "Arm ARM A-profile, C6.2 LDP (signed offset)"
+rule ldp d1:reg, d2:reg, [b:reg + o]
+    assert ((o & 7) == 0) & fits(7, o >> 3), "ldp offset must be 8-byte aligned in -512..504"
+    emit 4, 0xA9400000|(((o>>3)&0x7F)<<15)|(d2<<10)|(b<<5)|d1
+end
+@says "store pair of 64-bit registers: STP Xt1, Xt2, [Xn, #imm] (8-byte aligned, -512..504)"
+@from "Arm ARM A-profile, C6.2 STP (signed offset)"
+rule stp s1:reg, s2:reg, [b:reg + o]
+    assert ((o & 7) == 0) & fits(7, o >> 3), "stp offset must be 8-byte aligned in -512..504"
+    emit 4, 0xA9000000|(((o>>3)&0x7F)<<15)|(s2<<10)|(b<<5)|s1
+end
+
+@says "pre-indexed 64-bit load: LDR Xt, [Xn, #simm9]!"
+@from "Arm ARM A-profile, C6.2 LDR (immediate, pre-index)"
+rule ldr.pre d:reg, [b:reg + o]
+    assert fits(9, o), "ldr.pre offset must fit signed 9 bits"
+    emit 4, 0xF8400C00|((o&0x1FF)<<12)|(b<<5)|d
+end
+@says "post-indexed 64-bit load: LDR Xt, [Xn], #simm9"
+@from "Arm ARM A-profile, C6.2 LDR (immediate, post-index)"
+rule ldr.post d:reg, [b:reg + o]
+    assert fits(9, o), "ldr.post offset must fit signed 9 bits"
+    emit 4, 0xF8400400|((o&0x1FF)<<12)|(b<<5)|d
+end
+@says "pre-indexed 64-bit store: STR Xt, [Xn, #simm9]!"
+@from "Arm ARM A-profile, C6.2 STR (immediate, pre-index)"
+rule str.pre s:reg, [b:reg + o]
+    assert fits(9, o), "str.pre offset must fit signed 9 bits"
+    emit 4, 0xF8000C00|((o&0x1FF)<<12)|(b<<5)|s
+end
+@says "post-indexed 64-bit store: STR Xt, [Xn], #simm9"
+@from "Arm ARM A-profile, C6.2 STR (immediate, post-index)"
+rule str.post s:reg, [b:reg + o]
+    assert fits(9, o), "str.post offset must fit signed 9 bits"
+    emit 4, 0xF8000400|((o&0x1FF)<<12)|(b<<5)|s
+end
 
 @says "PC-relative address within +/- 1 MiB (signed 21-bit byte offset)"
 @from "Arm ARM A-profile, C6.2 ADR"
@@ -117,7 +285,18 @@ rule adr d:reg, t
     emit 4, 0x10000000|(((t-$)&3)<<29)|((((t-$)>>2)&0x7FFFF)<<5)|d
 end
 
-; ---- Arithmetic, logic and shifts ----
+@says "PC-relative 4 KiB page address within +/- 4 GiB (signed 21-bit page delta)"
+@from "Arm ARM A-profile, C6.2 ADRP"
+rule adrp d:reg, t
+    assert fits(21, ((t & -4096) - ($ & -4096)) >> 12), "adrp out of range"
+    emit 4, 0x90000000|(((((t & -4096) - ($ & -4096)) >> 12) & 3)<<29)|((((((t & -4096) - ($ & -4096)) >> 12) >> 2) & 0x7FFFF)<<5)|d
+end
+
+@says "add low 12 bits of target address to page register (pairs with adrp)"
+@from "Arm ARM A-profile, C6.2 ADD (immediate, low 12 bits)"
+rule add.lo12 d:reg, n:reg, t => emit 4, 0x91000000|((t&0xFFF)<<10)|(n<<5)|d
+
+; ---- Arithmetic, logic, bitfield and bit ops ----
 
 @from "Arm ARM A-profile, C6.2 ADD (immediate)"
 rule add d:reg, n:reg, v => a.imm 0x91000000, 0x8B000000, d, n, v
@@ -133,24 +312,184 @@ rule and d:reg, n:reg, m:reg => a.rrr 0x8A000000, d, n, m
 rule orr d:reg, n:reg, m:reg => a.rrr 0xAA000000, d, n, m
 @from "Arm ARM A-profile, C6.2 EOR (shifted register)"
 rule eor d:reg, n:reg, m:reg => a.rrr 0xCA000000, d, n, m
+
+@says "64-bit logical bitmask immediate: op | (N<<22) | (immr<<16) | (imms<<10) | (Rn<<5) | Rd"
+@from "Arm ARM A-profile, C6.2 AND/ORR/EOR (immediate, bitmask)"
+rule and.imm d:reg, n:reg, N, immr, imms => emit 4, 0x92000000|(N<<22)|(immr<<16)|(imms<<10)|(n<<5)|d
+@from "Arm ARM A-profile, C6.2 ORR (immediate, bitmask)"
+rule orr.imm d:reg, n:reg, N, immr, imms => emit 4, 0xB2000000|(N<<22)|(immr<<16)|(imms<<10)|(n<<5)|d
+@from "Arm ARM A-profile, C6.2 EOR (immediate, bitmask)"
+rule eor.imm d:reg, n:reg, N, immr, imms => emit 4, 0xD2000000|(N<<22)|(immr<<16)|(imms<<10)|(n<<5)|d
+
+@from "Arm ARM A-profile, C6.2 NEG (SUB Xd, XZR, Xm)"
+rule neg  d:reg, m:reg => a.rrr 0xCB000000, d, 31, m
+@from "Arm ARM A-profile, C6.2 MVN (ORN Xd, XZR, Xm)"
+rule mvn  d:reg, m:reg => a.rrr 0xAA200000, d, 31, m
+@from "Arm ARM A-profile, C6.2 TST (ANDS XZR, Xn, Xm)"
+rule tst  n:reg, m:reg => a.rrr 0xEA000000, 31, n, m
 @from "Arm ARM A-profile, C6.2 MUL (MADD with Ra=XZR)"
-rule mul d:reg, n:reg, m:reg => a.rrr 0x9B007C00, d, n, m
+rule mul  d:reg, n:reg, m:reg => a.rrr 0x9B007C00, d, n, m
 @from "Arm ARM A-profile, C6.2 UDIV"
 rule udiv d:reg, n:reg, m:reg => a.rrr 0x9AC00800, d, n, m
+@from "Arm ARM A-profile, C6.2 SDIV"
+rule sdiv d:reg, n:reg, m:reg => a.rrr 0x9AC00C00, d, n, m
+@from "Arm ARM A-profile, C6.2 MADD: Rd = Ra + Rn * Rm"
+rule madd d:reg, n:reg, m:reg, a:reg => emit 4, 0x9B000000|(m<<16)|(a<<10)|(n<<5)|d
 @from "Arm ARM A-profile, C6.2 MSUB: Rd = Ra - Rn * Rm"
 rule msub d:reg, n:reg, m:reg, a:reg => emit 4, 0x9B008000|(m<<16)|(a<<10)|(n<<5)|d
 @from "Arm ARM A-profile, C6.2 CMP (SUBS with Rd=XZR, immediate)"
-rule cmp n:reg, v => a.imm 0xF1000000, 0xEB000000, 31, n, v
+rule cmp  n:reg, v => a.imm 0xF1000000, 0xEB000000, 31, n, v
 @from "Arm ARM A-profile, C6.2 CMP (SUBS with Rd=XZR, shifted register)"
-rule cmp n:reg, m:reg => a.rrr 0xEB000000, 31, n, m
-@from "Arm ARM A-profile, C6.2 LSL (immediate, UBFM alias)"
-rule lsl d:reg, s:reg, n => emit 4, 0xD3400000|(((64-n)&63)<<16)|((63-n)<<10)|(s<<5)|d
-@from "Arm ARM A-profile, C6.2 LSR (immediate, UBFM alias)"
-rule lsr d:reg, s:reg, n => emit 4, 0xD340FC00|(n<<16)|(s<<5)|d
-@from "Arm ARM A-profile, C6.2 ASR (immediate, SBFM alias)"
-rule asr d:reg, s:reg, n => emit 4, 0x9340FC00|(n<<16)|(s<<5)|d
+rule cmp  n:reg, m:reg => a.rrr 0xEB000000, 31, n, m
 
-; ---- Branches, calls, syscalls and stack ----
+@from "Arm ARM A-profile, C6.2 LSL (immediate, UBFM alias)"
+rule lsl  d:reg, s:reg, n => emit 4, 0xD3400000|(((64-n)&63)<<16)|((63-n)<<10)|(s<<5)|d
+@from "Arm ARM A-profile, C6.2 LSR (immediate, UBFM alias)"
+rule lsr  d:reg, s:reg, n => emit 4, 0xD340FC00|(n<<16)|(s<<5)|d
+@from "Arm ARM A-profile, C6.2 ASR (immediate, SBFM alias)"
+rule asr  d:reg, s:reg, n => emit 4, 0x9340FC00|(n<<16)|(s<<5)|d
+@from "Arm ARM A-profile, C6.2 LSLV"
+rule lslv d:reg, n:reg, m:reg => a.rrr 0x9AC02000, d, n, m
+@from "Arm ARM A-profile, C6.2 LSRV"
+rule lsrv d:reg, n:reg, m:reg => a.rrr 0x9AC02400, d, n, m
+@from "Arm ARM A-profile, C6.2 ASRV"
+rule asrv d:reg, n:reg, m:reg => a.rrr 0x9AC02800, d, n, m
+@from "Arm ARM A-profile, C6.2 RORV"
+rule rorv d:reg, n:reg, m:reg => a.rrr 0x9AC02C00, d, n, m
+
+@from "Arm ARM A-profile, C6.2 CLZ"
+rule clz  d:reg, n:reg => emit 4, 0xDAC01000|(n<<5)|d
+@from "Arm ARM A-profile, C6.2 RBIT"
+rule rbit d:reg, n:reg => emit 4, 0xDAC00000|(n<<5)|d
+@from "Arm ARM A-profile, C6.2 REV (64-bit byte reverse)"
+rule rev  d:reg, n:reg => emit 4, 0xDAC00C00|(n<<5)|d
+
+; Bitfield extract and insert
+@says "unsigned bitfield extract: UBFX Xd, Xn, #lsb, #width"
+@from "Arm ARM A-profile, C6.2 UBFX (UBFM alias)"
+rule ubfx d:reg, n:reg, lsb, width
+    assert (lsb >= 0) & (width >= 1) & (lsb + width <= 64), "ubfx bitfield out of range"
+    emit 4, 0xD3400000|(lsb<<16)|((lsb+width-1)<<10)|(n<<5)|d
+end
+@says "signed bitfield extract: SBFX Xd, Xn, #lsb, #width"
+@from "Arm ARM A-profile, C6.2 SBFX (SBFM alias)"
+rule sbfx d:reg, n:reg, lsb, width
+    assert (lsb >= 0) & (width >= 1) & (lsb + width <= 64), "sbfx bitfield out of range"
+    emit 4, 0x93400000|(lsb<<16)|((lsb+width-1)<<10)|(n<<5)|d
+end
+@says "bitfield insert: BFI Xd, Xn, #lsb, #width"
+@from "Arm ARM A-profile, C6.2 BFI (BFM alias)"
+rule bfi d:reg, n:reg, lsb, width
+    assert (lsb >= 0) & (width >= 1) & (lsb + width <= 64), "bfi bitfield out of range"
+    emit 4, 0xB3400000|(((64-lsb)&63)<<16)|((width-1)<<10)|(n<<5)|d
+end
+
+; ---- Conditional select (CSEL / CSET) ----
+
+@from "Arm ARM A-profile, C6.2 CSEL"
+rule a.csel cc, d, n, m => emit 4, 0x9A800000|(m<<16)|(cc<<12)|(n<<5)|d
+@from "Arm ARM A-profile, C6.2 CSEL (EQ: 0)"
+rule csel.eq d:reg, n:reg, m:reg => a.csel 0, d, n, m
+@from "Arm ARM A-profile, C6.2 CSEL (NE: 1)"
+rule csel.ne d:reg, n:reg, m:reg => a.csel 1, d, n, m
+@from "Arm ARM A-profile, C6.2 CSEL (HS: 2)"
+rule csel.hs d:reg, n:reg, m:reg => a.csel 2, d, n, m
+@from "Arm ARM A-profile, C6.2 CSEL (LO: 3)"
+rule csel.lo d:reg, n:reg, m:reg => a.csel 3, d, n, m
+@from "Arm ARM A-profile, C6.2 CSEL (GE: 10)"
+rule csel.ge d:reg, n:reg, m:reg => a.csel 10, d, n, m
+@from "Arm ARM A-profile, C6.2 CSEL (LT: 11)"
+rule csel.lt d:reg, n:reg, m:reg => a.csel 11, d, n, m
+@from "Arm ARM A-profile, C6.2 CSEL (GT: 12)"
+rule csel.gt d:reg, n:reg, m:reg => a.csel 12, d, n, m
+@from "Arm ARM A-profile, C6.2 CSEL (LE: 13)"
+rule csel.le d:reg, n:reg, m:reg => a.csel 13, d, n, m
+
+@from "Arm ARM A-profile, C6.2 CSET (CSINC Xd, XZR, XZR, invert(cc))"
+rule a.cset cc, d => emit 4, 0x9A9F07E0|((cc^1)<<12)|d
+@from "Arm ARM A-profile, C6.2 CSET (EQ: 0)"
+rule cset.eq d:reg => a.cset 0, d
+@from "Arm ARM A-profile, C6.2 CSET (NE: 1)"
+rule cset.ne d:reg => a.cset 1, d
+@from "Arm ARM A-profile, C6.2 CSET (HS: 2)"
+rule cset.hs d:reg => a.cset 2, d
+@from "Arm ARM A-profile, C6.2 CSET (LO: 3)"
+rule cset.lo d:reg => a.cset 3, d
+@from "Arm ARM A-profile, C6.2 CSET (GE: 10)"
+rule cset.ge d:reg => a.cset 10, d
+@from "Arm ARM A-profile, C6.2 CSET (LT: 11)"
+rule cset.lt d:reg => a.cset 11, d
+@from "Arm ARM A-profile, C6.2 CSET (GT: 12)"
+rule cset.gt d:reg => a.cset 12, d
+@from "Arm ARM A-profile, C6.2 CSET (LE: 13)"
+rule cset.le d:reg => a.cset 13, d
+
+; ---- LSE Atomics (ARMv8.1-A) and barriers ----
+
+@says "atomic fetch-and-add with acquire-release semantics: LDADDAL Xs, Xt, [Xn]"
+@from "Arm ARM A-profile, C6.2 LDADDAL (64-bit)"
+rule ldaddal s:reg, t:reg, [b:reg] => emit 4, 0xF8E00000|(s<<16)|(b<<5)|t
+@says "atomic swap with acquire-release semantics: SWPAL Xs, Xt, [Xn]"
+@from "Arm ARM A-profile, C6.2 SWPAL (64-bit)"
+rule swpal   s:reg, t:reg, [b:reg] => emit 4, 0xF8E08000|(s<<16)|(b<<5)|t
+@says "atomic compare-and-swap with acquire-release semantics: CASAL Xs, Xt, [Xn]"
+@from "Arm ARM A-profile, C6.2 CASAL (64-bit)"
+rule casal   s:reg, t:reg, [b:reg] => emit 4, 0xC8E0FC00|(s<<16)|(b<<5)|t
+@from "Arm ARM A-profile, C6.2 DMB (ISH: 0xB)"
+rule dmb.ish => emit 4, 0xD5033BBF
+
+; ---- Scalar floating-point (IEEE 754 double `freg` & single `sreg`) ----
+
+@from "Arm ARM A-profile, C7.2 FMOV (register, double)"
+rule fmov d:freg, n:freg => emit 4, 0x1E604000|(n<<5)|d
+@from "Arm ARM A-profile, C7.2 FMOV (general, Xn -> Dd)"
+rule fmov d:freg, n:reg  => emit 4, 0x9E670000|(n<<5)|d
+@from "Arm ARM A-profile, C7.2 FMOV (general, Dn -> Xd)"
+rule fmov d:reg,  n:freg => emit 4, 0x9E660000|(n<<5)|d
+@from "Arm ARM A-profile, C7.2 LDR (SIMD&FP, 64-bit)"
+rule fldr d:freg, [b:reg + o] => a.mem 0xFD400000, 0xFC400000, 3, d, b, o
+@from "Arm ARM A-profile, C7.2 STR (SIMD&FP, 64-bit)"
+rule fstr s:freg, [b:reg + o] => a.mem 0xFD000000, 0xFC000000, 3, s, b, o
+
+@from "Arm ARM A-profile, C7.2 FADD (scalar double)"
+rule fadd  d:freg, n:freg, m:freg => a.rrr 0x1E602800, d, n, m
+@from "Arm ARM A-profile, C7.2 FSUB (scalar double)"
+rule fsub  d:freg, n:freg, m:freg => a.rrr 0x1E603800, d, n, m
+@from "Arm ARM A-profile, C7.2 FMUL (scalar double)"
+rule fmul  d:freg, n:freg, m:freg => a.rrr 0x1E600800, d, n, m
+@from "Arm ARM A-profile, C7.2 FDIV (scalar double)"
+rule fdiv  d:freg, n:freg, m:freg => a.rrr 0x1E601800, d, n, m
+@from "Arm ARM A-profile, C7.2 FSQRT (scalar double)"
+rule fsqrt d:freg, n:freg => emit 4, 0x1E61C000|(n<<5)|d
+@from "Arm ARM A-profile, C7.2 FNEG (scalar double)"
+rule fneg  d:freg, n:freg => emit 4, 0x1E614000|(n<<5)|d
+@from "Arm ARM A-profile, C7.2 FABS (scalar double)"
+rule fabs  d:freg, n:freg => emit 4, 0x1E60C000|(n<<5)|d
+@from "Arm ARM A-profile, C7.2 FCMP (scalar double)"
+rule fcmp  n:freg, m:freg => emit 4, 0x1E602000|(m<<16)|(n<<5)
+
+@from "Arm ARM A-profile, C7.2 FADD (scalar single)"
+rule fadd  d:sreg, n:sreg, m:sreg => a.rrr 0x1E202800, d, n, m
+@from "Arm ARM A-profile, C7.2 FSUB (scalar single)"
+rule fsub  d:sreg, n:sreg, m:sreg => a.rrr 0x1E203800, d, n, m
+@from "Arm ARM A-profile, C7.2 FMUL (scalar single)"
+rule fmul  d:sreg, n:sreg, m:sreg => a.rrr 0x1E200800, d, n, m
+@from "Arm ARM A-profile, C7.2 FDIV (scalar single)"
+rule fdiv  d:sreg, n:sreg, m:sreg => a.rrr 0x1E201800, d, n, m
+@from "Arm ARM A-profile, C7.2 FSQRT (scalar single)"
+rule fsqrt d:sreg, n:sreg => emit 4, 0x1E21C000|(n<<5)|d
+@from "Arm ARM A-profile, C7.2 FCMP (scalar single)"
+rule fcmp  n:sreg, m:sreg => emit 4, 0x1E202000|(m<<16)|(n<<5)
+
+@from "Arm ARM A-profile, C7.2 SCVTF (64-bit int -> double)"
+rule scvtf  d:freg, n:reg  => emit 4, 0x9E620000|(n<<5)|d
+@from "Arm ARM A-profile, C7.2 FCVTZS (double -> 64-bit int)"
+rule fcvtzs d:reg,  n:freg => emit 4, 0x9E780000|(n<<5)|d
+
+; ---- Branches, calls, syscalls, nop and stack ----
+
+@from "Arm ARM A-profile, C6.2 NOP"
+rule nop => emit 4, 0xD503201F
 
 @from "Arm ARM A-profile, C6.2 B (+/- 128 MiB)"
 rule b t

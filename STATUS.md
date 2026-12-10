@@ -11,13 +11,13 @@ Single source of truth for what is true of the codebase right now. Update this f
 | M2. Self-hosting (`A = B = C`) | **done** | `stage0(src/fiat-x64.fi)` = `A` = `B` = `C` byte-for-byte (`make selfhost`); 26,912 bytes (<= 32 KB budget) |
 | M3. Both CPUs (`{x64, a64}` × `{x64, a64}`) | **done (qemu)** | All four cross-build routes `{x64, a64} × {x64, a64}` byte-identical (`make cross`); 94/94 conformance pass on both CPUs; real AArch64 hardware run still pending |
 | Post-M2. Fold `lab.py` into `fiat0.c` | **done** | `--trace`, `--why`, `--listing`, `--provenance`, `--coverage`, `--stats`, `@` annotations, `--names`, `--probe`, and `--session` cell memo folded into `seed/fiat0.c`; `seed/lab.py` retired |
-| M4. Real instruction sets | **next** | Parallel after M3 |
-| M5. Formats (ELF segments/reloc, Mach-O, DWARF) | pending | Parallel after M3 |
-| M6a. Overlays & search | pending | Parallel after M3 |
-| M6b. Translation & disassembly | pending | Parallel after M3 |
-| M6. Library (`libfiat`) | pending | Parallel after M3 |
-| M7. Resident engine & live trace | pending | Blocked on M6 |
-| M8. Network (`use`, `fiatd`) | pending | Blocked on M7 |
+| M4. Real instruction sets | **done** | `tools/lint.py` enforces `@from` on `lib/{x64,a64,wasm}.fi`; `spikes/isa_diff.py` verifies 108 x86-64 forms and 73 AArch64 forms against `as`/`aarch64-linux-gnu-as` (0 diffs), invalid-operand rejection, and `tools/dis.py` round-trip |
+| M5. Formats (ELF segments/reloc, Mach-O, DWARF) | **next** | Linux ELF segments/reloc/note (`#3`) claimed; DWARF (`#4`) and Mach-O (`#5`) queued |
+| M6a. Overlays & search | pending | Parallel after M3 (`#7`) |
+| M6b. Translation & disassembly | pending | Parallel after M3 (`#8`) |
+| M6. Library (`libfiat`) | pending | Parallel after M3 (`#6`) |
+| M7. Resident engine & live trace | pending | Blocked on M6 (`#9`) |
+| M8. Network (`use`, `fiatd`) | pending | Blocked on M7 (`#10`) |
 
 ## Implementations
 
@@ -27,7 +27,8 @@ Single source of truth for what is true of the codebase right now. Update this f
 
 ## Libraries
 
-- `lib/x64.fi`, `lib/a64.fi`: minimal native instruction subsets for Lira lowering and spikes, documented with `@from` and `@says`.
+- `lib/x64.fi`: 64/32/16/8-bit GPRs + `xmm0`–`xmm15`, SIB `[base + index*scale + disp]`, RIP-relative memory, shifts/rotates/bit ops, `cmovcc`/`setcc`, atomics (`xchg`, `lock.cmpxchg`, `lock.xadd`) & fences, SSE2 scalar/packed FP. Every rule carries `@from` (`tools/lint.py`).
+- `lib/a64.fi`: 64/32-bit GPRs + `d0`–`d31` / `f0`–`f31` FP regs, `ldp`/`stp`, pre/post-index and sign-extending loads, `adrp`/`add.lo12`, logical bitmask immediates, `csel`/`cset`, bitfield (`ubfx`/`sbfx`/`bfi`), LSE atomics (`ldaddal`/`swpal`/`casal`, `dmb.ish`), scalar FP. Every rule carries `@from` (`tools/lint.py`).
 - `lib/lira-x64.fi`, `lib/lira-a64.fi`: Lira lowering + Linux syscalls (`read`, `write`, `open` mode 0755, `close`, `exit`, `mmap`), verified by 6,696 emulated cases per CPU (`spikes/semantics.py`).
 - `lib/dev.fi`, `lib/linux.fi`, `lib/elf.fi`, `lib/std.fi`: Linux startup, static single-segment RWX ELF header, device slots 0–6.
 - `lib/wasm.fi`: WebAssembly seed (`spikes/wasm.fi` runs in Node), documented with `@from` and `@says`.
@@ -35,7 +36,6 @@ Single source of truth for what is true of the codebase right now. Update this f
 
 ## Known limitations & deferred follow-ups
 
-- AArch64 execution is verified under `qemu-aarch64-static` only; real AArch64 Linux hardware verification (M3 hardware sign-off) is still pending.
-- Device slots 7 (`dir`, M6) and 8 (`trace`, `src/trace.fi`) are specified in `SPEC.md` §8 and `include/fiat.h` but not yet wired in `lib/linux.fi` / `src/`.
-- `lib/elf.fi` emits a single RWX `PT_LOAD` segment; separate R/RX/RW segments and real `.bss` land in M5.
-- `tools/lint.py` enforcing `@from` on all native encodings lands in M4.
+- AArch64 execution is verified under `qemu-aarch64-static` only; real AArch64 Linux hardware verification (`#1`) is still pending.
+- Device slots 7 (`dir`, `#6`) and 8 (`trace`, `src/trace.fi`, `#9`) are specified in `SPEC.md` §8 and `include/fiat.h` but not yet wired in `lib/linux.fi` / `src/`.
+- `lib/elf.fi` emits a single RWX `PT_LOAD` segment; separate R/RX/RW segments, real `.bss`, relocatable `.o` objects, and provenance ELF note land in M5 (`#3`).

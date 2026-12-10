@@ -55,7 +55,24 @@ To break out, ask: *what bug, decision or unblocked work does this step produce?
 
 ## No follow-up is lost
 
-Every deferred finding, known limitation or stand-in to replace is recorded in `STATUS.md` (or a GitHub issue once issue tracking is active) before stopping. Never leave a silent `TODO` in chat alone.
+Every deferred finding, known limitation or stand-in to replace goes to an existing GitHub issue (comment there) or a new one (`area:*`, `kind:*`, gate, failing example) and is reflected in `STATUS.md` before stopping. Never leave a silent `TODO` in chat alone.
+
+## Issue tracking and workload claiming
+
+Issues in `yrashk/fiatasm` are the coordination bus between agent sessions (modeled on `yrashk/ycxx`).
+
+### Before you start
+1. Find or open the issue for your work: `gh issue list -R yrashk/fiatasm`.
+2. Claim it before writing code:
+   - `gh issue edit N -R yrashk/fiatasm --add-label status:claimed --add-assignee yrashk`
+   - `gh issue comment N -R yrashk/fiatasm -b "Claimed by <session> (<branch>)"`
+   - Re-read the issue comments; if an active claim by another session exists, pick another unclaimed issue instead.
+3. Keep the issue body's **Status** block (`Done`, `Next`, `Blocked`) current as work progresses, and comment on surprises or design decisions.
+4. Never start work on an issue labelled `status:needs-decision` without owner sign-off.
+
+### When you stop
+- **Finished:** update `STATUS.md`, verify `make check` ends `ALL GREEN`, close the issue with a concise summary (and commit SHAs), and remove `status:claimed` (`gh issue edit N --remove-label status:claimed`).
+- **Not finished:** post a handover comment (current state, branch/commit, what you learned, exact next concrete step, and answer *what would have made this faster?*), then remove `status:claimed` so another agent can pick it up immediately.
 
 ## Clean artifacts and attribution
 
