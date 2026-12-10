@@ -3,7 +3,7 @@
 # Debian/Ubuntu: apt install gcc make python3 nodejs qemu-user-static gcc-aarch64-linux-gnu && pip install unicorn
 CC = cc
 F = build/fiat0
-QA = qemu-aarch64-static
+QA ?= $(shell command -v qemu-aarch64-static || command -v qemu-aarch64 || echo qemu-aarch64-static)
 fiat0: build/fiat0
 build/fiat0: seed/fiat0.c
 	@mkdir -p build
