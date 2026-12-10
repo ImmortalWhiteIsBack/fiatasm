@@ -19,9 +19,10 @@
 ; sym_is_many(sym=r0) -> r0 (1 if sym->len > 3 and ends with "..."). Preserves s0..s4.
 sym_is_many:
     begin
-    ld r1, [r0 + SYM_LEN]
+    as r0, *Sym
+    get r1, r0, Sym.len
     jle r1, 3, .no
-    ld r2, [r0 + SYM_NAME]
+    get r2, r0, Sym.name
     add r2, r1
     sub r2, 3
     ld1 r3, [r2 + 0]
@@ -39,9 +40,10 @@ sym_is_many:
 ; tok_is(tok=r0, kind=r1, sym=r2) -> r0 (1 if tok->k == kind && tok->v == sym). Preserves s0..s4.
 tok_is:
     begin
-    ld r3, [r0 + TOK_K]
+    as r0, *Tok
+    get r3, r0, Tok.k
     jne r3, r1, .no
-    ld r3, [r0 + TOK_V]
+    get r3, r0, Tok.v
     jne r3, r2, .no
     set r0, 1
     return
@@ -55,9 +57,10 @@ find_op:
     set r3, 0
 .loop:
     jae r3, r1, .not_found
-    ld r4, [r0 + TOK_K]
+    as r0, *Tok
+    get r4, r0, Tok.k
     jne r4, TOK_OP_K, .next
-    ld r4, [r0 + TOK_V]
+    get r4, r0, Tok.v
     jeq r4, r2, .found
 .next:
     add r0, TOK_SIZE
@@ -94,7 +97,8 @@ line_begins:
     shl r0, 5
     ld r3, [ctx + CTX_LINES + BUF_DATA]
     add r3, r0
-    ld r0, [r3 + LINE_TOKS]
+    as r3, *Line
+    get r0, r3, Line.toks
     call tok_is
     return
 .no:
@@ -110,9 +114,10 @@ line_at_end:
     shl r0, 5
     ld r3, [ctx + CTX_LINES + BUF_DATA]
     add r3, r0
-    ld r1, [r3 + LINE_N]
+    as r3, *Line
+    get r1, r3, Line.n
     jne r1, 1, .no
-    ld r0, [r3 + LINE_TOKS]
+    get r0, r3, Line.toks
     set r1, TOK_ID_K
     ld r2, [ctx + CTX_KW_END]
     call tok_is
@@ -128,22 +133,24 @@ node_add:
     push s1
     mov s0, r0
     mov s1, r1
+    as s1, *Node
     ; If STMT starting with `ghost NAME`, mark NAME->ghost = 1 (SPEC §5.2)
-    ld r2, [s1 + NODE_K]
+    get r2, s1, Node.k
     jne r2, NODE_STMT, .append
-    ld r2, [s1 + NODE_NT]
+    get r2, s1, Node.nt
     jle r2, 1, .append
-    ld r3, [s1 + NODE_TOKS]
-    ld r4, [r3 + TOK_K]
+    get r3, s1, Node.toks
+    get r4, r3, Tok.k
     jne r4, TOK_ID_K, .append
-    ld r4, [r3 + TOK_V]
+    get r4, r3, Tok.v
     ld r5, [ctx + CTX_KW_GHOST]
     jne r4, r5, .append
     ld r4, [r3 + TOK_SIZE + TOK_K]
     jne r4, TOK_ID_K, .append
     ld r4, [r3 + TOK_SIZE + TOK_V]
-    set r5, 1
-    st [r4 + SYM_GHOST], r5
+    as r4, *Sym
+    set.t r5, 1, t.i64
+    set r4, Sym.ghost, r5
 .append:
     mov r0, s0
     mov r1, s1
