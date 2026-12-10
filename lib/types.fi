@@ -569,7 +569,9 @@ end
 @says "address of a struct field: sets d = b + off(f) and types d as *FieldType"
 rule lea.f d:reg, b:reg, f:field
     rt.check b, fld_owner[f] + TY_PTR_STEP
-    mov d, b
+    if d != b
+        mov d, b
+    end
     if fld_off[f] != 0
         add d, fld_off[f]
     end

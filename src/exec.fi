@@ -16,12 +16,13 @@
 ; rule_first(head=r0) -> r0 (Rule* or 0). Preserves s0..s4.
 rule_first:
     begin
-    ld r1, [r0 + SYM_OVER]
+    as r0, *Sym
+    get r1, r0, Sym.over
     jne r1, 0, .ret_r1
-    ld r1, [r0 + SYM_RROUND]
+    get r1, r0, Sym.rround
     ld r2, [ctx + CTX_ROUND]
     jne r1, r2, .ret0
-    ld r0, [r0 + SYM_RULES]
+    get r0, r0, Sym.rules
     return
 .ret_r1:
     mov r0, r1
@@ -33,14 +34,16 @@ rule_first:
 ; rule_below(r=r0, head=r1) -> r0 (Rule* or 0). Preserves s0..s4.
 rule_below:
     begin
-    ld r2, [r0 + RULE_OLDER]
+    as r0, *Rule
+    as r1, *Sym
+    get r2, r0, Rule.older
     jne r2, 0, .ret_r2
-    ld r2, [r0 + RULE_OVER]
+    get r2, r0, Rule.over
     jeq r2, 0, .ret0
-    ld r2, [r1 + SYM_RROUND]
+    get r2, r1, Sym.rround
     ld r3, [ctx + CTX_ROUND]
     jne r2, r3, .ret0
-    ld r0, [r1 + SYM_RULES]
+    get r0, r1, Sym.rules
     return
 .ret_r2:
     mov r0, r2
@@ -64,8 +67,9 @@ exec_seq:
     mov s1, r1                              ; caps
     mov s2, r2                              ; d
     mov s3, r3                              ; path
+    as s0, *Buf
 
-    ld r0, [s0 + BUF_LEN]
+    get r0, s0, Buf.len
     set r1, NODE_SIZE
     div r0, r1                              ; count = len / NODE_SIZE
     mov s4, r0                              ; s4 = count
@@ -81,17 +85,24 @@ exec_seq:
     mov r5, r0                              ; Item* base
 
     ; Fill Item[0..count-1]
-    ld r1, [s0 + BUF_DATA]                  ; Node* cursor
+    as s0, *Buf
+    get r1, s0, Buf.data                    ; Node* cursor
     mov r2, r5                              ; Item* cursor
     set r3, 0                               ; i = 0
     set r4, 1                               ; hasd = 1
 .fill:
     jae r3, s4, .run
-    st [r2 + ITEM_NODE], r1
-    st [r2 + ITEM_CAPS], s1
-    st [r2 + ITEM_HASD], r4
-    st [r2 + ITEM_D], s2
-    st [r2 + ITEM_PATH], s3
+    as r2, *Item
+    as r1, *Node
+    as s1, t.ptr
+    as r4, t.i64
+    as s2, t.i64
+    as s3, t.ptr
+    set r2, Item.node, r1
+    set r2, Item.caps, s1
+    set r2, Item.hasd, r4
+    set r2, Item.d, s2
+    set r2, Item.path, s3
     add r1, NODE_SIZE
     add r2, ITEM_SIZE
     add r3, 1
@@ -139,9 +150,10 @@ apply_shape:
     st [ctx + CTX_COUNT], r1
     st [ctx + CTX_DYN], r0
     mov r3, r0                              ; path = me
-    ld r0, [s0 + WIN_SHAPE]
-    add r0, SH_BODY                         ; nodes_buf = &sh->body
-    ld r1, [s0 + WIN_CAPS]                  ; caps
+    as s0, *Win
+    get r0, s0, Win.shape
+    lea.f r0, r0, Shape.body                ; nodes_buf = &sh->body
+    get r1, s0, Win.caps                    ; caps
     ld r2, [ctx + CTX_POS]                  ; d = pos
     mov r4, s1
     add r4, 1                               ; depth + 1
@@ -172,27 +184,29 @@ run_items:
     mov s4, s3
     mul s4, ITEM_SIZE
     add s4, s0                              ; s4 = &it[i]
-    ld r5, [s4 + ITEM_NODE]                 ; Node* x
+    as s4, *Item
+    get r5, s4, Item.node                   ; Node* x
 
     ; Check splice: x is STMT of 1 ID token ending in `...` present in it[i].caps
-    ld r0, [r5 + NODE_K]
+    get r0, r5, Node.k
     jne r0, NODE_STMT, .chk_win
-    ld r0, [r5 + NODE_NT]
+    get r0, r5, Node.nt
     jne r0, 1, .chk_win
-    ld r1, [r5 + NODE_TOKS]
-    ld r0, [r1 + TOK_K]
+    get r1, r5, Node.toks
+    get r0, r1, Tok.k
     jne r0, TOK_ID_K, .chk_win
-    ld r6, [r1 + TOK_V]                     ; Sym*
+    get r6, r1, Tok.v                       ; Sym*
     mov r0, r6
     call sym_is_many
     jeq r0, 0, .chk_win
-    ld r0, [s4 + ITEM_CAPS]
+    get r0, s4, Item.caps
     mov r1, r6
     call cap_lookup
     jeq r0, 0, .chk_win
     ; Splice c->items[0..c->ni) into it at index i
     mov r6, r0                              ; Cap* c
-    ld r2, [r6 + CAP_NI]                    ; ni
+    as r6, *Cap
+    get r2, r6, Cap.ni                      ; ni
     mov r1, s1
     add r1, r2
     mul r1, ITEM_SIZE
