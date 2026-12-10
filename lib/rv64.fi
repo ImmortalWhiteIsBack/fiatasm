@@ -45,29 +45,93 @@ let x29 : reg = 29
 let x30 : reg = 30
 let x31 : reg = 31
 
+include "types.fi"
+
+; ---- Base instruction format bitfields (RISC-V Unprivileged ISA §2.2) ----
+
+bitfield RvR :: t.u32
+    bits RvR.op  :: 7
+    bits RvR.rd  :: 5
+    bits RvR.f3  :: 3
+    bits RvR.rs1 :: 5
+    bits RvR.rs2 :: 5
+    bits RvR.f7  :: 7
+bitfield.end
+
+bitfield RvI :: t.u32
+    bits RvI.op  :: 7
+    bits RvI.rd  :: 5
+    bits RvI.f3  :: 3
+    bits RvI.rs1 :: 5
+    bits RvI.imm :: 12
+bitfield.end
+
+bitfield RvS :: t.u32
+    bits RvS.op     :: 7
+    bits RvS.imm_lo :: 5
+    bits RvS.f3     :: 3
+    bits RvS.rs1    :: 5
+    bits RvS.rs2    :: 5
+    bits RvS.imm_hi :: 7
+bitfield.end
+
+bitfield RvU :: t.u32
+    bits RvU.op    :: 7
+    bits RvU.rd    :: 5
+    bits RvU.imm20 :: 20
+bitfield.end
+
 ; ---- Internal format encoders ----
 
 @says "R-type word: f7[31:25] | rs2[24:20] | rs1[19:15] | f3[14:12] | rd[11:7] | op[6:0]"
 @from "RISC-V Unprivileged ISA v20191213, §2.2 Base Instruction Formats (R-type)"
-rule rv.r f7, f3, op, d, s1, s2 => emit 4, (f7<<25)|(s2<<20)|(s1<<15)|(f3<<12)|(d<<7)|op
+rule rv.r f7, f3, op, d, s1, s2
+    pack.start RvR
+    pack.set RvR.op,  op
+    pack.set RvR.rd,  d
+    pack.set RvR.f3,  f3
+    pack.set RvR.rs1, s1
+    pack.set RvR.rs2, s2
+    pack.set RvR.f7,  f7
+    pack.emit
+end
 
 @says "I-type word: imm[11:0] | rs1[19:15] | f3[14:12] | rd[11:7] | op[6:0]"
 @from "RISC-V Unprivileged ISA v20191213, §2.2 Base Instruction Formats (I-type)"
 rule rv.i f3, op, d, s1, imm
     assert fits(12, imm)
-    emit 4, ((imm & 0xFFF)<<20)|(s1<<15)|(f3<<12)|(d<<7)|op
+    pack.start RvI
+    pack.set RvI.op,  op
+    pack.set RvI.rd,  d
+    pack.set RvI.f3,  f3
+    pack.set RvI.rs1, s1
+    pack.set RvI.imm, imm & 0xFFF
+    pack.emit
 end
 
 @says "S-type store word: imm[11:5] | rs2 | rs1 | f3 | imm[4:0] | 0x23"
 @from "RISC-V Unprivileged ISA v20191213, §2.2 Base Instruction Formats (S-type)"
 rule rv.s f3, rs2, rs1, imm
     assert fits(12, imm)
-    emit 4, (((imm>>5) & 0x7F)<<25)|(rs2<<20)|(rs1<<15)|(f3<<12)|((imm & 0x1F)<<7)|0x23
+    pack.start RvS
+    pack.set RvS.op,     0x23
+    pack.set RvS.imm_lo, imm & 0x1F
+    pack.set RvS.f3,     f3
+    pack.set RvS.rs1,    rs1
+    pack.set RvS.rs2,    rs2
+    pack.set RvS.imm_hi, (imm >> 5) & 0x7F
+    pack.emit
 end
 
 @says "U-type upper-immediate word: imm[31:12] | rd[11:7] | op[6:0]"
 @from "RISC-V Unprivileged ISA v20191213, §2.2 Base Instruction Formats (U-type)"
-rule rv.u op, d, imm => emit 4, (imm & 0xFFFFF000)|(d<<7)|op
+rule rv.u op, d, imm
+    pack.start RvU
+    pack.set RvU.op,    op
+    pack.set RvU.rd,    d
+    pack.set RvU.imm20, (imm >> 12) & 0xFFFFF
+    pack.emit
+end
 
 @says "J-type jump-and-link with scattered imm[20|10:1|11|19:12] (±1 MiB)"
 @from "RISC-V Unprivileged ISA v20191213, §2.5.1 Unconditional Jumps (JAL)"
