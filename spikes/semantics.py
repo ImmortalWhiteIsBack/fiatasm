@@ -1,10 +1,11 @@
-"""Differential: every Lira op, every register pair, random values, on emulated x86-64 and AArch64 vs a Python model."""
+"""Differential: every Lira op, every register pair, random values, on emulated x86-64, AArch64, and RISC-V 64 vs a Python model."""
 import sys, random, subprocess, tempfile, os
-from unicorn import *; from unicorn.x86_const import *; from unicorn.arm64_const import *
+from unicorn import *; from unicorn.x86_const import *; from unicorn.arm64_const import *; from unicorn.riscv_const import *
 M=2**64-1; rnd=random.Random(7)
 R='r0 r1 r2 r3 r4 r5 r6 s0 s1 s2 s3 s4'.split()
 X=dict(zip(R,[UC_X86_REG_RDI,UC_X86_REG_RSI,UC_X86_REG_RDX,UC_X86_REG_RCX,UC_X86_REG_R8,UC_X86_REG_R9,UC_X86_REG_RAX,UC_X86_REG_RBX,UC_X86_REG_RBP,UC_X86_REG_R12,UC_X86_REG_R13,UC_X86_REG_R14]))
 A=dict(zip(R,[UC_ARM64_REG_X0+i for i in range(7)]+[UC_ARM64_REG_X19+i for i in range(5)]))
+RV=dict(zip(R,[UC_RISCV_REG_X10+i for i in range(7)]+[UC_RISCV_REG_X18+i for i in range(5)]))
 sg=lambda v:v-2**64 if v>>63 else v
 ops={'add':lambda a,b:a+b,'sub':lambda a,b:a-b,'and':lambda a,b:a&b,'or':lambda a,b:a|b,'xor':lambda a,b:a^b,'mul':lambda a,b:a*b,'div':lambda a,b:a//b,'rem':lambda a,b:a%b,'mov':lambda a,b:b}
 cc={'jeq':lambda a,b:a==b,'jne':lambda a,b:a!=b,'jlt':lambda a,b:sg(a)<sg(b),'jge':lambda a,b:sg(a)>=sg(b),'jle':lambda a,b:sg(a)<=sg(b),'jgt':lambda a,b:sg(a)>sg(b),'jb':lambda a,b:a<b,'jae':lambda a,b:a>=b}
@@ -46,8 +47,9 @@ for d in R:
     for s in R:
         v={r:val() for r in R}; e=dict(v); e[s]=v[d]; cases.append((f'push {d}\npop {s}',v,e))
 def run(arch):
-    reg=X if arch=='x64' else A
-    u=Uc(UC_ARCH_X86,UC_MODE_64) if arch=='x64' else Uc(UC_ARCH_ARM64,UC_MODE_ARM)
+    reg={'x64':X,'a64':A,'rv64':RV}[arch]
+    sp_reg={'x64':UC_X86_REG_RSP,'a64':UC_ARM64_REG_SP,'rv64':UC_RISCV_REG_SP}[arch]
+    u={'x64':lambda:Uc(UC_ARCH_X86,UC_MODE_64),'a64':lambda:Uc(UC_ARCH_ARM64,UC_MODE_ARM),'rv64':lambda:Uc(UC_ARCH_RISCV,UC_MODE_RISCV64)}[arch]()
     u.mem_map(0x400000,0x400000); u.mem_map(DATA,0x20000); u.mem_map(0xA00000,0x10000)
     lib_abs=os.path.abspath(f'lib/lira-{arch}.fi')
     def asm(idx):
@@ -78,11 +80,11 @@ def run(arch):
     for j,k in enumerate(idx):
         nm,v,e=cases[k]; a=names[f'C{k}']; z=names[f'C{idx[j+1]}'] if j+1<len(idx) else names['CE']
         for r in R: u.reg_write(reg[r],v[r])
-        u.reg_write(UC_X86_REG_RSP if arch=='x64' else UC_ARM64_REG_SP,0xA08000)
-        try: u.emu_start(a,z,count=60); g={r:u.reg_read(reg[r]) for r in R}; sp=u.reg_read(UC_X86_REG_RSP if arch=='x64' else UC_ARM64_REG_SP)
+        u.reg_write(sp_reg,0xA08000)
+        try: u.emu_start(a,z,count=60); g={r:u.reg_read(reg[r]) for r in R}; sp=u.reg_read(sp_reg)
         except UcError as x: fails.append((nm,str(x))); continue
         if g!=e or sp!=0xA08000: fails.append((nm,{r:(hex(g[r]),hex(e[r])) for r in R if g[r]!=e[r]}))
     print(arch,'run',len(idx),'fail',len(fails),'unassemblable',len(skipped),list(skipped)[:6],stats)
     for x in fails[:12]: print('  ',x)
     return fails
-r=run('x64')+run('a64'); sys.exit(bool(r))
+r=run('x64')+run('a64')+run('rv64'); sys.exit(bool(r))

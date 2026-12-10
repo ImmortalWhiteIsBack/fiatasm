@@ -42,7 +42,7 @@ codesign --force --sign - --timestamp=none --identifier fiatasm build/fiat-local
 | `PLAN.md` | What exists, what is proven, milestones with gates, open decisions |
 | `GROWTH.md` | Beyond the plan: more CPUs, WebAssembly, GPUs, depth |
 | `AGENTS.md` | Working rules |
-| `src/` | **Self-hosted Fiat core in portable Lira** with Linux x64, Linux AArch64 and macOS arm64 entry points |
+| `src/` | **Self-hosted Fiat core in portable Lira** with Linux x64, AArch64 and RISC-V 64 entry points, and macOS arm64 |
 | `seed/fiat0.c` | **The C99 bootstrap & reference CLI.** Implements SPEC 1–6, 11–13 (`--trace`, `--why`, `--listing`, `--provenance`, `--coverage`, `--probe`, `--session`) |
 | `lib/x64.fi` `lib/a64.fi` | Native instruction subsets |
 | `lib/lira-x64.fi` `lib/lira-a64.fi` | Lira lowered to native |

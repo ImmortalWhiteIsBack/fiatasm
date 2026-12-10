@@ -1099,6 +1099,22 @@ exec_node:
     call err_msg
     set r5, 0
 .emit_num:
+    ld r0, [ctx + 8*DEV_TRACE]
+    jeq r0, 0, .emit_do
+    ld r0, [s4 + 24 + VAL_K]
+    jne r0, 1, .emit_do
+    push r5
+    set r0, TRACE_RELOC
+    st [ctx + CTX_TRACE_BUF + 0], r0
+    ld r0, [ctx + CTX_OUT + BUF_LEN]
+    st [ctx + CTX_TRACE_BUF + 8], r0
+    st [ctx + CTX_TRACE_BUF + 16], s3
+    mov r0, ctx
+    add r0, CTX_TRACE_BUF
+    set r1, 24
+    dev DEV_TRACE
+    pop r5
+.emit_do:
     mov r0, r5
     mov r1, s3
     call emit_val

@@ -253,3 +253,9 @@ let CTX_AT_FILE    = 0x4A8                  ; char* current cell file
 let CTX_AT_LINE    = 0x4B0                  ; int64 current cell line
 let CTX_ARG_BASE   = 0x4B8                  ; DEV_ARG index of arg(0)
 let CTX_ARG_COUNT  = 0x4C0                  ; number of extra CLI args
+let CTX_TRACE_BUF  = 0x4C8                  ; 40-byte scratch for DEV_TRACE binary records
+
+; ---- DEV_TRACE compact binary record tags (SPEC §8, M6) ----
+let TRACE_ROUND    = 1                      ; [tag, round_num, n_cells]            (24 bytes)
+let TRACE_RELOC    = 2                      ; [tag, out_offset, width]             (24 bytes)
+let TRACE_NAME     = 3                      ; [tag, value, k, name_ptr, name_len]  (40 bytes)

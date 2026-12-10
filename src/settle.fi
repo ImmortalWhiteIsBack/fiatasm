@@ -73,6 +73,19 @@ settle:
     jeq r2, 0, .no_lo
     st [r2 + SH_OLDER], r1
 .no_lo:
+    ; Notify host trace device of new round if slot 8 (DEV_TRACE) is populated
+    ld r0, [ctx + 8*DEV_TRACE]
+    jeq r0, 0, .no_tr_round
+    set r0, TRACE_ROUND
+    st [ctx + CTX_TRACE_BUF + 0], r0
+    ld r0, [ctx + CTX_ROUND]
+    st [ctx + CTX_TRACE_BUF + 8], r0
+    st [ctx + CTX_TRACE_BUF + 16], s1
+    mov r0, ctx
+    add r0, CTX_TRACE_BUF
+    set r1, 24
+    dev DEV_TRACE
+.no_tr_round:
 
     ; Execute every top-level cell i = 0..top.c-1
     set s4, 0                               ; s4 = i
@@ -332,6 +345,44 @@ settle:
     call die_msg
 
 .settled:
+    ; If DEV_TRACE is populated, emit TRACE_NAME for every symbol decreed in the settled round
+    ld r0, [ctx + 8*DEV_TRACE]
+    jeq r0, 0, .done_ret
+    ld s0, [ctx + CTX_SYMTAB]
+    ld s1, [ctx + CTX_ROUND]
+    set s4, 0
+.tr_bkt:
+    jae s4, SYMTAB_N, .done_ret
+    mov r0, s4
+    shl r0, 3
+    add r0, s0
+    ld s2, [r0 + 0]
+.tr_sym:
+    jeq s2, 0, .tr_nbkt
+    ld r0, [s2 + SYM_ROUND]
+    jne r0, s1, .tr_nsym
+    set r0, TRACE_NAME
+    st [ctx + CTX_TRACE_BUF + 0], r0
+    ld r0, [s2 + SYM_VAL + VAL_V]
+    st [ctx + CTX_TRACE_BUF + 8], r0
+    ld r0, [s2 + SYM_VAL + VAL_K]
+    st [ctx + CTX_TRACE_BUF + 16], r0
+    ld r0, [s2 + SYM_NAME]
+    st [ctx + CTX_TRACE_BUF + 24], r0
+    ld r0, [s2 + SYM_LEN]
+    st [ctx + CTX_TRACE_BUF + 32], r0
+    mov r0, ctx
+    add r0, CTX_TRACE_BUF
+    set r1, 40
+    dev DEV_TRACE
+.tr_nsym:
+    ld s2, [s2 + SYM_NEXT]
+    jmp .tr_sym
+.tr_nbkt:
+    add s4, 1
+    jmp .tr_bkt
+
+.done_ret:
     pop s4
     pop s3
     pop s2

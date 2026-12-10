@@ -1,0 +1,19 @@
+; libfiat-a64.fi – Position-independent AArch64 engine blob for libfiat (SPEC §9, M6).
+;
+; Layer: target wrapper (AArch64, no ELF header, no syscalls, zero globals).
+; C callable: int64_t fiat_blob_entry(void *ctx)
+;   `ctx` points to a 4096-byte zeroed page whose first 128 bytes hold `fiat_dev`.
+;   Executes `main` (all I/O, args, memory, and tracing go through `fiat_dev`)
+;   and returns 0 via `c.leave`. Fatal errors invoke `DEV_EXIT` (longjmp in host).
+
+include "../lib/lira-a64.fi"
+include "../lib/std.fi"
+include "../lib/dev.fi"
+
+entry:
+    c.enter
+    call main
+    set r0, 0
+    c.leave
+
+include "main.fi"
