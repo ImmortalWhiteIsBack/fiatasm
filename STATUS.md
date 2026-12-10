@@ -19,11 +19,13 @@ Single source of truth for what is true of the codebase right now. Update this f
 | M7. Resident engine & live trace | **done** | SPEC §10.1 cell memo + LRU eviction (`seed/fiat0.c --session`), 1-line edit to `src/fiat-x64.fi` executes 1/6508 cells (0.015% < 1%), 2,000+ edits across rules/shapes/classes/includes/locals with 0 diffs, live trace host `tools/trace.py` (`tree`, `hist`, `watch`), verified by `spikes/m7_check.py` |
 | M8. Network (`fiatd` daemon) | **done** | `src/fiatd.c` (Unix socket 0600, framed binary protocol SPEC §10.4, multi-threaded per-client `libfiat` isolation, comment-insensitive early cutoff) + `src/fiatc.c` (in-process fallback on ABI mismatch or daemon death), verified by `spikes/m8_check.py` |
 | Wave 1. RISC-V 64 (`rv64`) | **done** | `lib/rv64.fi` (all rules `@from`), `lib/lira-rv64.fi`, `src/fiat-rv64.fi` (31,532 bytes, core unchanged); 94/94 conformance pass under `qemu-riscv64-static`; 6,696 semantics cases pass; all 9 routes `{x64, a64, rv64} × {x64, a64, rv64}` byte-identical |
+| Wave 3. WebAssembly 2.0 & eBPF | **done** | `lib/wasm.fi` (full i32/i64/memory/table/import/conversion ops, validated & executed in Node.js) and `lib/ebpf.fi` (RFC 9669 ALU64/ALU32/LDDW/LDX/STX/JMP/CALL/EXIT, `EM_BPF` ELF64 `.o` + RFC 9669 VM), all rules `@from`, verified by `spikes/wave3_check.py` |
 
 ## Implementations
 
 - **`src/fiat-{x64,a64,rv64}.fi`** (self-hosted core, portable Lira): implements `SPEC.md` §§1–6, `--with`, and `DEV_TRACE` (slot 8). 94/94 conformance tests pass on x86-64, AArch64, and RISC-V 64; self-hosts `A = B = C` at 27,312 bytes (x64) / 27,272 bytes (a64) / 31,532 bytes (rv64); all 9 cross-build routes `{x64, a64, rv64} × {x64, a64, rv64}` byte-identical.
 - **`build/libfiat.a` (`src/libfiat.c` + `src/libfiat-{x64,a64}.fi`)** (embeddable C library): implements `include/fiat.h` (`SPEC.md` §§8–9) over the position-independent Lira blob with zero syscalls, virtual overlays, `DEV_DIR`, `DEV_TRACE`, `longjmp` error recovery, and per-build memory reclamation.
+- **`build/fiatd` & `build/fiat-client` (`src/fiatd.c`, `src/fiatc.c`)**: multi-threaded Unix-socket resident daemon (`SPEC.md` §10.4) with comment-insensitive early cutoff, per-client isolation, and transparent in-process fallback.
 - **`seed/fiat0.c`** (stage 0 bootstrap & reference CLI, C99): implements `SPEC.md` §§1–6, 10.1 (`--session` memo + LRU eviction), 11–13 (`--trace`, `--why`, `--listing`, `--provenance`, `--provenance-note`, `--dwarf`, `--coverage`, `--stats`, `--with`, `--names`, `--probe`). 94/94 conformance tests pass; ASan/UBSan + `spikes/twins.py` (vs `build/fiat-x64`) clean.
 - `seed/lab.py` has been retired; `seed/fiat0.c` and `src/fiat-*.fi` are the two independent implementations.
 
@@ -35,7 +37,8 @@ Single source of truth for what is true of the codebase right now. Update this f
 - `lib/lira-x64.fi`, `lib/lira-a64.fi`, `lib/lira-rv64.fi`: Lira lowering + Linux syscalls (`read`, `write`, `open` mode 0755, `close`, `exit`, `mmap`), verified by 6,696 emulated cases per CPU (`spikes/semantics.py`).
 - `lib/dev.fi`, `lib/linux.fi`, `lib/std.fi`: Linux startup and device slots 0–8.
 - `lib/elf.fi`, `lib/elf-seg.fi`, `lib/elf-obj.fi`: minimal single-segment static ELF64 (`lib/elf.fi`, used by the <= 32 KB self-hosted binary), multi-segment W^X static ELF64 with R/RX/RW `PT_LOAD` + real `.bss` + section headers (`lib/elf-seg.fi`), and relocatable `ET_REL` `.o` objects using ghost memory tables (`lib/elf-obj.fi`).
-- `lib/wasm.fi`: WebAssembly seed (`spikes/wasm.fi` runs in Node), documented with `@from` and `@says`.
+- `lib/wasm.fi`: WebAssembly 2.0 native target (i32/i64, linear memory, tables, imports, conversions), all rules `@from`, verified in Node.js (`spikes/wasm.fi`, `spikes/wave3_check.py`).
+- `lib/ebpf.fi`: Linux eBPF (RFC 9669) native target (ALU64/ALU32, LDDW, LDX/STX, JMP, CALL, EXIT), all rules `@from`, verified as `EM_BPF` ELF64 `.o` + RFC 9669 VM (`spikes/wave3_check.py`).
 - `lib/x64-on-a64.fi`: x86-64-to-AArch64 static translation with ghost flags, 32/16/8-bit ops, and stack/call conventions (`spikes/translate.py`, 10,000 random inputs).
 
 ## Known limitations & deferred follow-ups

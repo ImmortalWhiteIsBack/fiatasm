@@ -1,12 +1,12 @@
-; wasm.fi – WebAssembly binary format as a native target (seed; see GROWTH.md §4.1).
+; wasm.fi – WebAssembly 2.0 binary format as a native target (GROWTH Wave 3, #14).
 ;
-; Layer: native target rules (no Lira host lowering).
+; Layer: native target rules (every rule carries `@from` citing WebAssembly Core Spec 2.0).
 ;
 ; Design note:
-;   LEB128 (`uleb`, `sleb`) is an encoding preference, so it uses `|` arms and
-;   ratchets to wider forms if a forward-referenced section size grows. Because
-;   over-long LEB128 (up to 5 bytes for u32/i32) is valid WebAssembly, ratcheting
-;   is always sound without needing `if`.
+;   LEB128 (`uleb`, `sleb`, `sleb64`) is an encoding preference, so `uleb`/`sleb`
+;   use `|` arms and ratchet to wider forms if a forward-referenced section size grows.
+;   Because over-long LEB128 (up to 5 bytes for u32/i32) is valid WebAssembly,
+;   ratcheting is always sound without needing `if`.
 
 ; ---- Variable-length integers (LEB128) ----
 
@@ -26,6 +26,17 @@ rule sleb n
 | fits(14, n) => emit 1, (n&127)|128, (n>>7)&127
 | fits(21, n) => emit 1, (n&127)|128, ((n>>7)&127)|128, (n>>14)&127
 | fits(32, n) => emit 1, (n&127)|128, ((n>>7)&127)|128, ((n>>14)&127)|128, ((n>>21)&127)|128, (n>>28)&127
+end
+
+@says "signed 64-bit LEB128 (recursive; handles arbitrary 64-bit signed values)"
+@from "WebAssembly Core Spec 2.0, §5.2.2 Integers (s64)"
+rule sleb64 n
+    if fits(7, n)
+        emit 1, n & 127
+    else
+        emit 1, (n & 127) | 128
+        sleb64 n >> 7
+    end
 end
 
 ; ---- Module structure ----
@@ -48,59 +59,261 @@ rule name s
     emit 1, s
 end
 
-; ---- Value and block types ----
+; ---- Value, reference, and block types ----
 
-let i32  = 0x7F                             ; numtype i32
-let i64  = 0x7E                             ; numtype i64
-let void = 0x40                             ; empty blocktype
+let i32     = 0x7F                          ; numtype i32
+let i64     = 0x7E                          ; numtype i64
+let f32     = 0x7D                          ; numtype f32
+let f64     = 0x7C                          ; numtype f64
+let funcref = 0x70                          ; reftype funcref
+let void    = 0x40                          ; empty blocktype
 
-; ---- Instructions ----
+; ---- Control instructions ----
 
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (unreachable: 0x00)"
+rule unreachable => emit 1, 0x00
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (nop: 0x01)"
+rule nop => emit 1, 0x01
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (block: 0x02)"
+rule block t => emit 1, 0x02, t
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (loop: 0x03)"
+rule loop t => emit 1, 0x03, t
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (if: 0x04)"
+rule w.if t => emit 1, 0x04, t
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (else: 0x05)"
+rule w.else => emit 1, 0x05
+@says "WebAssembly `end` opcode (0x0B), renamed because `end` is a Fiat core word (GROWTH G4)"
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (end: 0x0B)"
+rule finish => emit 1, 0x0B
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (br: 0x0C)"
+rule br n
+    emit 1, 0x0C
+    uleb n
+end
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (br_if: 0x0D)"
+rule br_if n
+    emit 1, 0x0D
+    uleb n
+end
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (return: 0x0F)"
+rule w.return => emit 1, 0x0F
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (call: 0x10)"
+rule w.call n
+    emit 1, 0x10
+    uleb n
+end
+@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (call_indirect: 0x11)"
+rule call_indirect ty, tbl
+    emit 1, 0x11
+    uleb ty
+    uleb tbl
+end
+
+; ---- Parametric & variable instructions ----
+
+@from "WebAssembly Core Spec 2.0, §5.4.3 Parametric Instructions (drop: 0x1A)"
+rule drop => emit 1, 0x1A
+@from "WebAssembly Core Spec 2.0, §5.4.3 Parametric Instructions (select: 0x1B)"
+rule select => emit 1, 0x1B
 @from "WebAssembly Core Spec 2.0, §5.4.4 Variable Instructions (local.get: 0x20)"
 rule local.get n
     emit 1, 0x20
     uleb n
 end
-
 @from "WebAssembly Core Spec 2.0, §5.4.4 Variable Instructions (local.set: 0x21)"
 rule local.set n
     emit 1, 0x21
     uleb n
 end
+@from "WebAssembly Core Spec 2.0, §5.4.4 Variable Instructions (local.tee: 0x22)"
+rule local.tee n
+    emit 1, 0x22
+    uleb n
+end
+@from "WebAssembly Core Spec 2.0, §5.4.4 Variable Instructions (global.get: 0x23)"
+rule global.get n
+    emit 1, 0x23
+    uleb n
+end
+@from "WebAssembly Core Spec 2.0, §5.4.4 Variable Instructions (global.set: 0x24)"
+rule global.set n
+    emit 1, 0x24
+    uleb n
+end
+
+; ---- Memory instructions ----
+
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (memarg helper)"
+rule w.mem op, align, off
+    emit 1, op
+    uleb align
+    uleb off
+end
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (i32.load: 0x28)"
+rule i32.load a, o => w.mem 0x28, a, o
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (i64.load: 0x29)"
+rule i64.load a, o => w.mem 0x29, a, o
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (i32.load8_s: 0x2C)"
+rule i32.load8_s a, o => w.mem 0x2C, a, o
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (i32.load8_u: 0x2D)"
+rule i32.load8_u a, o => w.mem 0x2D, a, o
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (i32.load16_s: 0x2E)"
+rule i32.load16_s a, o => w.mem 0x2E, a, o
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (i32.load16_u: 0x2F)"
+rule i32.load16_u a, o => w.mem 0x2F, a, o
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (i64.load8_u: 0x31)"
+rule i64.load8_u a, o => w.mem 0x31, a, o
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (i64.load32_u: 0x35)"
+rule i64.load32_u a, o => w.mem 0x35, a, o
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (i32.store: 0x36)"
+rule i32.store a, o => w.mem 0x36, a, o
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (i64.store: 0x37)"
+rule i64.store a, o => w.mem 0x37, a, o
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (i32.store8: 0x3A)"
+rule i32.store8 a, o => w.mem 0x3A, a, o
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (i64.store8: 0x3C)"
+rule i64.store8 a, o => w.mem 0x3C, a, o
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (i64.store32: 0x3E)"
+rule i64.store32 a, o => w.mem 0x3E, a, o
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (memory.size: 0x3F 0x00)"
+rule memory.size => emit 1, 0x3F, 0x00
+@from "WebAssembly Core Spec 2.0, §5.4.6 Memory Instructions (memory.grow: 0x40 0x00)"
+rule memory.grow => emit 1, 0x40, 0x00
+
+; ---- i32 numeric instructions ----
 
 @from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.const: 0x41)"
 rule i32.const n
     emit 1, 0x41
     sleb n
 end
-
-@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.add: 0x6A)"
-rule i32.add => emit 1, 0x6A
-
-@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.sub: 0x6B)"
-rule i32.sub => emit 1, 0x6B
-
 @from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.eqz: 0x45)"
 rule i32.eqz => emit 1, 0x45
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.eq: 0x46)"
+rule i32.eq => emit 1, 0x46
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.ne: 0x47)"
+rule i32.ne => emit 1, 0x47
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.lt_s: 0x48)"
+rule i32.lt_s => emit 1, 0x48
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.lt_u: 0x49)"
+rule i32.lt_u => emit 1, 0x49
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.gt_s: 0x4A)"
+rule i32.gt_s => emit 1, 0x4A
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.gt_u: 0x4B)"
+rule i32.gt_u => emit 1, 0x4B
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.le_s: 0x4C)"
+rule i32.le_s => emit 1, 0x4C
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.le_u: 0x4D)"
+rule i32.le_u => emit 1, 0x4D
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.ge_s: 0x4E)"
+rule i32.ge_s => emit 1, 0x4E
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.ge_u: 0x4F)"
+rule i32.ge_u => emit 1, 0x4F
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.clz: 0x67)"
+rule i32.clz => emit 1, 0x67
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.ctz: 0x68)"
+rule i32.ctz => emit 1, 0x68
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.popcnt: 0x69)"
+rule i32.popcnt => emit 1, 0x69
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.add: 0x6A)"
+rule i32.add => emit 1, 0x6A
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.sub: 0x6B)"
+rule i32.sub => emit 1, 0x6B
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.mul: 0x6C)"
+rule i32.mul => emit 1, 0x6C
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.div_s: 0x6D)"
+rule i32.div_s => emit 1, 0x6D
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.div_u: 0x6E)"
+rule i32.div_u => emit 1, 0x6E
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.rem_s: 0x6F)"
+rule i32.rem_s => emit 1, 0x6F
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.rem_u: 0x70)"
+rule i32.rem_u => emit 1, 0x70
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.and: 0x71)"
+rule i32.and => emit 1, 0x71
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.or: 0x72)"
+rule i32.or => emit 1, 0x72
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.xor: 0x73)"
+rule i32.xor => emit 1, 0x73
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.shl: 0x74)"
+rule i32.shl => emit 1, 0x74
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.shr_s: 0x75)"
+rule i32.shr_s => emit 1, 0x75
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.shr_u: 0x76)"
+rule i32.shr_u => emit 1, 0x76
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.rotl: 0x77)"
+rule i32.rotl => emit 1, 0x77
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.rotr: 0x78)"
+rule i32.rotr => emit 1, 0x78
 
-@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (block: 0x02)"
-rule block t => emit 1, 0x02, t
+; ---- i64 numeric instructions & conversions ----
 
-@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (loop: 0x03)"
-rule loop t => emit 1, 0x03, t
-
-@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (br: 0x0C)"
-rule br n
-    emit 1, 0x0C
-    uleb n
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.const: 0x42)"
+rule i64.const n
+    emit 1, 0x42
+    sleb64 n
 end
-
-@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (br_if: 0x0D)"
-rule br_if n
-    emit 1, 0x0D
-    uleb n
-end
-
-@says "WebAssembly `end` opcode (0x0B), renamed because `end` is a Fiat core word (GROWTH G4)"
-@from "WebAssembly Core Spec 2.0, §5.4.1 Control Instructions (end: 0x0B)"
-rule finish => emit 1, 0x0B
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.eqz: 0x50)"
+rule i64.eqz => emit 1, 0x50
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.eq: 0x51)"
+rule i64.eq => emit 1, 0x51
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.ne: 0x52)"
+rule i64.ne => emit 1, 0x52
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.lt_s: 0x53)"
+rule i64.lt_s => emit 1, 0x53
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.lt_u: 0x54)"
+rule i64.lt_u => emit 1, 0x54
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.gt_s: 0x55)"
+rule i64.gt_s => emit 1, 0x55
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.gt_u: 0x56)"
+rule i64.gt_u => emit 1, 0x56
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.le_s: 0x57)"
+rule i64.le_s => emit 1, 0x57
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.le_u: 0x58)"
+rule i64.le_u => emit 1, 0x58
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.ge_s: 0x59)"
+rule i64.ge_s => emit 1, 0x59
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.ge_u: 0x5A)"
+rule i64.ge_u => emit 1, 0x5A
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.clz: 0x79)"
+rule i64.clz => emit 1, 0x79
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.ctz: 0x7A)"
+rule i64.ctz => emit 1, 0x7A
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.popcnt: 0x7B)"
+rule i64.popcnt => emit 1, 0x7B
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.add: 0x7C)"
+rule i64.add => emit 1, 0x7C
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.sub: 0x7D)"
+rule i64.sub => emit 1, 0x7D
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.mul: 0x7E)"
+rule i64.mul => emit 1, 0x7E
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.div_s: 0x7F)"
+rule i64.div_s => emit 1, 0x7F
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.div_u: 0x80)"
+rule i64.div_u => emit 1, 0x80
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.rem_s: 0x81)"
+rule i64.rem_s => emit 1, 0x81
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.rem_u: 0x82)"
+rule i64.rem_u => emit 1, 0x82
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.and: 0x83)"
+rule i64.and => emit 1, 0x83
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.or: 0x84)"
+rule i64.or => emit 1, 0x84
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.xor: 0x85)"
+rule i64.xor => emit 1, 0x85
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.shl: 0x86)"
+rule i64.shl => emit 1, 0x86
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.shr_s: 0x87)"
+rule i64.shr_s => emit 1, 0x87
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.shr_u: 0x88)"
+rule i64.shr_u => emit 1, 0x88
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.rotl: 0x89)"
+rule i64.rotl => emit 1, 0x89
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.rotr: 0x8A)"
+rule i64.rotr => emit 1, 0x8A
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i32.wrap_i64: 0xA7)"
+rule i32.wrap_i64 => emit 1, 0xA7
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.extend_i32_s: 0xAC)"
+rule i64.extend_i32_s => emit 1, 0xAC
+@from "WebAssembly Core Spec 2.0, §5.4.7 Numeric Instructions (i64.extend_i32_u: 0xAD)"
+rule i64.extend_i32_u => emit 1, 0xAD
