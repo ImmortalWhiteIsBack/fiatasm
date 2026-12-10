@@ -25,30 +25,36 @@ tok_same:
     mov s2, r1                              ; remaining count
 .loop:
     jeq s2, 0, .yes
-    ld r0, [s0 + TOK_K]
-    ld r1, [s1 + TOK_K]
+    as s0, *Tok
+    as s1, *Tok
+    get r0, s0, Tok.k
+    get r1, s1, Tok.k
     jne r0, r1, .no_pop
     jeq r0, TOK_STR_K, .cmp_str
     jeq r0, TOK_GRP_K, .cmp_grp
     ; NUM, POS, ID, OP all compare TOK_V directly
-    ld r0, [s0 + TOK_V]
-    ld r1, [s1 + TOK_V]
+    get r0, s0, Tok.v
+    get r1, s1, Tok.v
     jne r0, r1, .no_pop
     jmp .next
 .cmp_str:
-    ld r2, [s0 + TOK_N]
-    ld r3, [s1 + TOK_N]
+    as s0, *Tok
+    as s1, *Tok
+    get r2, s0, Tok.n
+    get r3, s1, Tok.n
     jne r2, r3, .no_pop
-    ld r0, [s0 + TOK_V]
-    ld r1, [s1 + TOK_V]
+    get r0, s0, Tok.v
+    get r1, s1, Tok.v
     call mem_eq
     jeq r0, 0, .no_pop
     jmp .next
 .cmp_grp:
-    ld r0, [s0 + TOK_V]
-    ld r1, [s0 + TOK_N]
-    ld r2, [s1 + TOK_V]
-    ld r3, [s1 + TOK_N]
+    as s0, *Tok
+    as s1, *Tok
+    get r0, s0, Tok.v
+    get r1, s0, Tok.n
+    get r2, s1, Tok.v
+    get r3, s1, Tok.n
     call tok_same
     jeq r0, 0, .no_pop
 .next:
@@ -88,9 +94,10 @@ span_item:
     mov r0, r5
     mul r0, TOK_SIZE
     add r0, s0
-    ld r1, [r0 + TOK_K]
+    as r0, *Tok
+    get r1, r0, Tok.k
     jne r1, TOK_OP_K, .next
-    ld r1, [r0 + TOK_V]
+    get r1, r0, Tok.v
     ld r0, [ctx + CTX_OP_LP]
     jeq r1, r0, .inc_d
     ld r0, [ctx + CTX_OP_LB]
@@ -135,15 +142,16 @@ span_item:
 ; ex_peek(ex=r0, op_sym=r1) -> r0 (1 if next token is OP op_sym). Preserves s0..s4.
 ex_peek:
     begin
-    ld r2, [r0 + EX_P]
-    ld r3, [r0 + EX_N]
+    as r0, *Expr
+    get r2, r0, Expr.p
+    get r3, r0, Expr.n
     jae r2, r3, .no
     mul r2, TOK_SIZE
-    ld r3, [r0 + EX_TOKS]
+    get r3, r0, Expr.toks
     add r3, r2
-    ld r2, [r3 + TOK_K]
+    get r2, r3, Tok.k
     jne r2, TOK_OP_K, .no
-    ld r2, [r3 + TOK_V]
+    get r2, r3, Tok.v
     jne r2, r1, .no
     set r0, 1
     return
@@ -163,13 +171,15 @@ ex_close:
     call err_begin
     lea r0, str_missing
     call err_cstr
-    ld r0, [s1 + SYM_NAME]
+    as s1, *Sym
+    get r0, s1, Sym.name
     call err_cstr
     call err_nl
 .adv:
-    ld r0, [s0 + EX_P]
+    as s0, *Expr
+    get r0, s0, Expr.p
     add r0, 1
-    st [s0 + EX_P], r0
+    set s0, Expr.p, r0
     pop s1
     pop s0
     return
@@ -177,10 +187,12 @@ ex_close:
 ; expr_prec(tok=r0) -> r0 (precedence 1..7, or 0 if not a binary operator). Preserves s0..s4.
 expr_prec:
     begin
-    ld r1, [r0 + TOK_K]
+    as r0, *Tok
+    get r1, r0, Tok.k
     jne r1, TOK_OP_K, .zero
-    ld r1, [r0 + TOK_V]
-    ld r2, [r1 + SYM_NAME]
+    get r1, r0, Tok.v
+    as r1, *Sym
+    get r2, r1, Sym.name
     ld1 r3, [r2 + 0]                        ; s[0]
     ld1 r4, [r2 + 1]                        ; s[1] (0 if 1-char)
     jeq r3, '=', .eq
@@ -245,30 +257,35 @@ eval_binary:
     mov s2, r2                              ; a Val*
     mov s3, r3                              ; b Val*
     mov s4, r4                              ; out Val*
+    as s0, *Sym
+    as s2, *Val
+    as s3, *Val
 
-    ld r0, [s2 + VAL_ST]
+    get r0, s2, Val.st
     jne r0, VAL_INT, .ret_unk
-    ld r0, [s3 + VAL_ST]
+    get r0, s3, Val.st
     jne r0, VAL_INT, .ret_unk
 
-    ld r5, [s2 + VAL_V]                     ; x = a.v
-    ld r6, [s3 + VAL_V]                     ; y = b.v
-    ld r0, [s0 + SYM_NAME]
+    get r5, s2, Val.v                       ; x = a.v
+    get r6, s3, Val.v                       ; y = b.v
+    get r0, s0, Sym.name
     ld1 r1, [r0 + 0]                        ; c0 = s[0]
     ld1 r2, [r0 + 1]                        ; c1 = s[1]
 
     ; k-arithmetic for + and -
     jne r1, '+', .chk_sub_k
-    ld r3, [s2 + VAL_K]
-    ld r4, [s3 + VAL_K]
+    get r3, s2, Val.k
+    get r4, s3, Val.k
     add r3, r4
     jgt r3, 1, .chk_sub_k
     add r5, r6
     jmp .ret_int_k
 .chk_sub_k:
+    as s2, *Val
+    as s3, *Val
     jne r1, '-', .dispatch
-    ld r3, [s2 + VAL_K]
-    ld r4, [s3 + VAL_K]
+    get r3, s2, Val.k
+    get r4, s3, Val.k
     jlt r3, r4, .dispatch
     sub r3, r4
     sub r5, r6
@@ -403,13 +420,16 @@ eval_binary:
     set r5, 1
 
 .ret_int_k:
-    set r0, VAL_INT
-    st [s4 + VAL_ST], r0
-    st [s4 + VAL_K], r3
-    st [s4 + VAL_V], r5
-    set r0, 0
-    st [s4 + VAL_B], r0
-    st [s4 + VAL_CLS], r0
+    as s4, *Val
+    as r3, t.i64
+    as r5, t.i64
+    set.t r0, VAL_INT, t.i64
+    set s4, Val.st, r0
+    set s4, Val.k, r3
+    set s4, Val.v, r5
+    set.t r0, 0, t.ptr
+    set s4, Val.b, r0
+    set s4, Val.cls, r0
     jmp .done
 .ret_unk:
     mov r0, s4
