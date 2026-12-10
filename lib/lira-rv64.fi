@@ -1,0 +1,328 @@
+; lira-rv64.fi – Lira portable IR lowering to RISC-V 64 (RV64IM) + Linux RV64 syscalls (Wave 1, #12).
+;
+; Layer: Lira lowering (sits between portable Lira `src/*.fi` and `rv64.fi`).
+;
+; Register mapping (LP64 ABI):
+;   r0..r6  -> x10..x16 (a0..a6: C-ABI args/return, volatile across calls)
+;   s0..s4  -> x18..x22 (s2..s6: callee-saved, preserved by device calls)
+;   ctx     -> x23      (s7: callee-saved device table and engine state)
+;   t0, t1  -> x5, x6   (lowering temporaries; never named by portable Lira)
+;   lr, sp  -> x1, x2   (ra, sp; stack kept 16-byte aligned)
+
+include "rv64.fi"
+
+let ELF_MACHINE = 243                       ; EM_RISCV
+
+; ---- Lira register names ----
+
+let r0  : reg = x10
+let r1  : reg = x11
+let r2  : reg = x12
+let r3  : reg = x13
+let r4  : reg = x14
+let r5  : reg = x15
+let r6  : reg = x16
+
+let s0  : reg = x18
+let s1  : reg = x19
+let s2  : reg = x20
+let s3  : reg = x21
+let s4  : reg = x22
+let ctx : reg = x23
+
+let t0  : reg = x5
+let t1  : reg = x6
+
+; ---- Data movement & addressing ----
+
+@says "set register to 64-bit constant"
+rule set d:reg, v => li d, v
+
+@says "register copy (ADDI d, s, 0)"
+rule mov d:reg, s:reg => addi d, s, 0
+
+@says "PC-relative address within ±2 GiB (AUIPC + ADDI)"
+rule lea d:reg, t
+    let .d = t - $
+    let .hi = (.d + 0x800) & -4096
+    let .lo = .d - .hi
+    auipc d, .hi
+    addi d, d, .lo
+end
+
+@says "capture current stack pointer into d"
+rule getsp d:reg => addi d, x2, 0
+
+; ---- Memory loads & stores (handles arbitrary offset via t1 when !fits(12, o)) ----
+
+rule ld d:reg, [b:reg + o]
+| fits(12, o)
+    next ld d, [b + o]
+|
+    li t1, o
+    next add t1, b, t1
+    next ld d, [t1 + 0]
+end
+
+rule ld4 d:reg, [b:reg + o]
+| fits(12, o)
+    lwu d, [b + o]
+|
+    li t1, o
+    next add t1, b, t1
+    lwu d, [t1 + 0]
+end
+
+rule ld1 d:reg, [b:reg + o]
+| fits(12, o)
+    lbu d, [b + o]
+|
+    li t1, o
+    next add t1, b, t1
+    lbu d, [t1 + 0]
+end
+
+rule st [b:reg + o], s:reg
+| fits(12, o)
+    sd [b + o], s
+|
+    li t1, o
+    next add t1, b, t1
+    sd [t1 + 0], s
+end
+
+rule st4 [b:reg + o], s:reg
+| fits(12, o)
+    sw [b + o], s
+|
+    li t1, o
+    next add t1, b, t1
+    sw [t1 + 0], s
+end
+
+rule st1 [b:reg + o], s:reg
+| fits(12, o)
+    sb [b + o], s
+|
+    li t1, o
+    next add t1, b, t1
+    sb [t1 + 0], s
+end
+
+; ---- Arithmetic, logic, shifts ----
+
+rule add d:reg, v
+| fits(12, v)
+    addi d, d, v
+|
+    li t0, v
+    next add d, d, t0
+end
+rule add d:reg, s:reg => next add d, d, s
+
+rule sub d:reg, v
+| fits(12, 0 - v)
+    addi d, d, 0 - v
+|
+    li t0, v
+    next sub d, d, t0
+end
+rule sub d:reg, s:reg => next sub d, d, s
+
+rule and d:reg, v
+| fits(12, v)
+    andi d, d, v
+|
+    li t0, v
+    next and d, d, t0
+end
+rule and d:reg, s:reg => next and d, d, s
+
+rule or d:reg, v
+| fits(12, v)
+    ori d, d, v
+|
+    li t0, v
+    next or d, d, t0
+end
+rule or d:reg, s:reg => next or d, d, s
+
+rule xor d:reg, v
+| fits(12, v)
+    xori d, d, v
+|
+    li t0, v
+    next xor d, d, t0
+end
+rule xor d:reg, s:reg => next xor d, d, s
+
+rule mul d:reg, v
+    li t0, v
+    next mul d, d, t0
+end
+rule mul d:reg, s:reg => next mul d, d, s
+
+rule div d:reg, s:reg => divu d, d, s
+rule rem d:reg, s:reg => remu d, d, s
+
+rule shl d:reg, n => slli d, d, n
+rule shr d:reg, n => srli d, d, n
+rule sar d:reg, n => srai d, d, n
+
+; ---- Branches & control flow ----
+
+rule jmp t => jal x0, t
+
+rule jeq a:reg, v
+    assert 0
+end
+rule jeq a:reg, v, t
+    li t0, v
+    beq a, t0, t
+end
+rule jeq a:reg, b:reg, t => beq a, b, t
+
+rule jne a:reg, v, t
+    li t0, v
+    bne a, t0, t
+end
+rule jne a:reg, b:reg, t => bne a, b, t
+
+rule jlt a:reg, v, t
+    li t0, v
+    blt a, t0, t
+end
+rule jlt a:reg, b:reg, t => blt a, b, t
+
+rule jge a:reg, v, t
+    li t0, v
+    bge a, t0, t
+end
+rule jge a:reg, b:reg, t => bge a, b, t
+
+rule jle a:reg, v, t
+    li t0, v
+    bge t0, a, t
+end
+rule jle a:reg, b:reg, t => bge b, a, t
+
+rule jgt a:reg, v, t
+    li t0, v
+    blt t0, a, t
+end
+rule jgt a:reg, b:reg, t => blt b, a, t
+
+rule jb a:reg, v, t
+    li t0, v
+    bltu a, t0, t
+end
+rule jb a:reg, b:reg, t => bltu a, b, t
+
+rule jae a:reg, v, t
+    li t0, v
+    bgeu a, t0, t
+end
+rule jae a:reg, b:reg, t => bgeu a, b, t
+
+; ---- Stack, calls, devices, C ABI ----
+
+rule push s:reg
+    addi x2, x2, -16
+    sd [x2 + 0], s
+end
+
+rule pop d:reg
+    next ld d, [x2 + 0]
+    addi x2, x2, 16
+end
+
+rule begin  => push x1
+rule return
+    pop x1
+    jalr x0, x1, 0
+end
+
+rule call  t     => jal x1, t
+rule callr r:reg => jalr x1, r, 0
+
+@says "invoke C-ABI device slot N (args already in a0..a3 = r0..r3)"
+rule dev n
+    next ld t0, [ctx + n*8]
+    jalr x1, t0, 0
+end
+
+@says "C-callable entry thunk: save ra and callee-saved s0..s4, ctx; a0 becomes ctx"
+rule c.enter
+    push x1
+    push x18
+    push x19
+    push x20
+    push x21
+    push x22
+    push x23
+    addi ctx, x10, 0
+end
+
+@says "C-callable exit thunk: restore callee-saved regs and return r0 (a0)"
+rule c.leave
+    pop x23
+    pop x22
+    pop x21
+    pop x20
+    pop x19
+    pop x18
+    pop x1
+    jalr x0, x1, 0
+end
+
+@says "return r0 (a0) to a C caller from a leaf device shim"
+rule c.ret0 => jalr x0, x1, 0
+
+; ---- Linux RV64 system call shims (asm-generic/unistd.h, syscall # in a7 = x17) ----
+
+rule sys.read
+    li x17, 63
+    ecall
+    jalr x0, x1, 0
+end
+
+rule sys.write
+    li x17, 64
+    ecall
+    jalr x0, x1, 0
+end
+
+@says "open(path=a0, flags=a1) -> openat(AT_FDCWD=-100, path, flags, 0755)"
+rule sys.open
+    addi x12, x11, 0
+    addi x11, x10, 0
+    li x10, -100
+    li x13, 0x1ED
+    li x17, 56
+    ecall
+    jalr x0, x1, 0
+end
+
+rule sys.close
+    li x17, 57
+    ecall
+    jalr x0, x1, 0
+end
+
+rule sys.exit
+    li x17, 93
+    ecall
+end
+
+@says "mmap(0, bytes=a0, PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANON=0x22, -1, 0)"
+rule sys.mmap
+    addi x11, x10, 0
+    li x10, 0
+    li x12, 3
+    li x13, 0x22
+    li x14, -1
+    li x15, 0
+    li x17, 222
+    ecall
+    jalr x0, x1, 0
+end

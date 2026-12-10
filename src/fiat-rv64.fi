@@ -1,0 +1,19 @@
+; fiat-rv64.fi – Self-hosted Fiat assembler for Linux RISC-V 64 (Wave 1, #12).
+;
+; Layer: target wrapper (combines `lira-rv64.fi`, `std.fi`, `elf.fi`, `linux.fi`
+; and the portable Lira core `main.fi`). Core bytes in `src/*.fi` are unchanged.
+;
+; Build:
+;   build/fiat0 src/fiat-rv64.fi build/fiat-rv64
+;   build/fiat-x64 src/fiat-rv64.fi build/x64-to-rv64
+;   qemu-riscv64-static build/fiat-rv64 src/fiat-rv64.fi build/rv64-to-rv64
+
+include "../lib/lira-rv64.fi"
+include "../lib/std.fi"
+include "../lib/elf.fi"
+include "../lib/linux.fi"
+include "main.fi"
+
+image_end:
+org $ + 4096
+bss_end:

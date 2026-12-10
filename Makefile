@@ -4,6 +4,7 @@
 CC = cc
 F = build/fiat0
 QA ?= $(shell command -v qemu-aarch64-static || command -v qemu-aarch64 || echo qemu-aarch64-static)
+QRV ?= $(shell command -v qemu-riscv64-static || command -v qemu-riscv64 || echo qemu-riscv64-static)
 fiat0: build/fiat0
 build/fiat0: seed/fiat0.c
 	@mkdir -p build
@@ -15,12 +16,15 @@ check: fiat0 lint conform fiat selfhost cross isa elfcheck libfiat search m7 lux
 	@echo ALL GREEN
 conform: fiat0
 	python3 tests/run.py $(F)
-fiat: build/fiat-x64 build/fiat-a64
+fiat: build/fiat-x64 build/fiat-a64 build/fiat-rv64
 	python3 tests/run.py build/fiat-x64
 	python3 tests/run.py $(QA) build/fiat-a64
+	python3 tests/run.py $(QRV) build/fiat-rv64
 build/fiat-x64: src/fiat-x64.fi src/*.fi lib/*.fi build/fiat0
 	$(F) $< $@
 build/fiat-a64: src/fiat-a64.fi src/*.fi lib/*.fi build/fiat0
+	$(F) $< $@
+build/fiat-rv64: src/fiat-rv64.fi src/*.fi lib/*.fi build/fiat0
 	$(F) $< $@
 selfhost: build/fiat-x64
 	build/fiat-x64 src/fiat-x64.fi build/fiat-x64-b
@@ -28,13 +32,23 @@ selfhost: build/fiat-x64
 	cmp build/fiat-x64 build/fiat-x64-b
 	cmp build/fiat-x64-b build/fiat-x64-c
 	test `wc -c < build/fiat-x64` -le 32768
-cross: build/fiat-x64 build/fiat-a64
+cross: build/fiat-x64 build/fiat-a64 build/fiat-rv64
 	build/fiat-x64 src/fiat-a64.fi build/x64-to-a64
+	build/fiat-x64 src/fiat-rv64.fi build/x64-to-rv64
 	$(QA) build/fiat-a64 src/fiat-x64.fi build/a64-to-x64
 	$(QA) build/fiat-a64 src/fiat-a64.fi build/a64-to-a64
+	$(QA) build/fiat-a64 src/fiat-rv64.fi build/a64-to-rv64
+	$(QRV) build/fiat-rv64 src/fiat-x64.fi build/rv64-to-x64
+	$(QRV) build/fiat-rv64 src/fiat-a64.fi build/rv64-to-a64
+	$(QRV) build/fiat-rv64 src/fiat-rv64.fi build/rv64-to-rv64
 	cmp build/fiat-x64 build/a64-to-x64
+	cmp build/fiat-x64 build/rv64-to-x64
 	cmp build/fiat-a64 build/x64-to-a64
 	cmp build/fiat-a64 build/a64-to-a64
+	cmp build/fiat-a64 build/rv64-to-a64
+	cmp build/fiat-rv64 build/x64-to-rv64
+	cmp build/fiat-rv64 build/a64-to-rv64
+	cmp build/fiat-rv64 build/rv64-to-rv64
 build/%: spikes/%.fi lib/*.fi build/fiat0
 	$(F) $< $@
 build/%.bin: spikes/%.fi lib/*.fi build/fiat0

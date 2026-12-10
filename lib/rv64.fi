@@ -1,0 +1,259 @@
+; rv64.fi – Native RISC-V 64 (RV64IM) instruction encodings (GROWTH Wave 1, #12).
+;
+; Layer: native ISA (rules emit 4-byte little-endian RV64IM words directly).
+; Every encoding rule carries `@from` citing the RISC-V Unprivileged ISA Spec.
+;
+; Registers:
+;   - `x0`..`x31` (class `reg`, encoding 0..31; `x0` is hardwired zero, `x1` = ra, `x2` = sp).
+;   - Register names `t0`/`t1`/`s0`..`s4`/`r0`..`r6` are intentionally left to `lira-rv64.fi`.
+;
+; Branch relaxation:
+;   - Conditional branches (`beq`, `bne`, `blt`, `bge`, `bltu`, `bgeu`) use a ratcheted
+;     two-arm rule: 4-byte B-type when target is within ±4 KiB, else an inverted B-type
+;     branch over a 4-byte `jal x0, target` (±1 MiB).
+
+let x0  : reg = 0
+let x1  : reg = 1
+let x2  : reg = 2
+let x3  : reg = 3
+let x4  : reg = 4
+let x5  : reg = 5
+let x6  : reg = 6
+let x7  : reg = 7
+let x8  : reg = 8
+let x9  : reg = 9
+let x10 : reg = 10
+let x11 : reg = 11
+let x12 : reg = 12
+let x13 : reg = 13
+let x14 : reg = 14
+let x15 : reg = 15
+let x16 : reg = 16
+let x17 : reg = 17
+let x18 : reg = 18
+let x19 : reg = 19
+let x20 : reg = 20
+let x21 : reg = 21
+let x22 : reg = 22
+let x23 : reg = 23
+let x24 : reg = 24
+let x25 : reg = 25
+let x26 : reg = 26
+let x27 : reg = 27
+let x28 : reg = 28
+let x29 : reg = 29
+let x30 : reg = 30
+let x31 : reg = 31
+
+; ---- Internal format encoders ----
+
+@says "R-type word: f7[31:25] | rs2[24:20] | rs1[19:15] | f3[14:12] | rd[11:7] | op[6:0]"
+@from "RISC-V Unprivileged ISA v20191213, §2.2 Base Instruction Formats (R-type)"
+rule rv.r f7, f3, op, d, s1, s2 => emit 4, (f7<<25)|(s2<<20)|(s1<<15)|(f3<<12)|(d<<7)|op
+
+@says "I-type word: imm[11:0] | rs1[19:15] | f3[14:12] | rd[11:7] | op[6:0]"
+@from "RISC-V Unprivileged ISA v20191213, §2.2 Base Instruction Formats (I-type)"
+rule rv.i f3, op, d, s1, imm
+    assert fits(12, imm)
+    emit 4, ((imm & 0xFFF)<<20)|(s1<<15)|(f3<<12)|(d<<7)|op
+end
+
+@says "S-type store word: imm[11:5] | rs2 | rs1 | f3 | imm[4:0] | 0x23"
+@from "RISC-V Unprivileged ISA v20191213, §2.2 Base Instruction Formats (S-type)"
+rule rv.s f3, rs2, rs1, imm
+    assert fits(12, imm)
+    emit 4, (((imm>>5) & 0x7F)<<25)|(rs2<<20)|(rs1<<15)|(f3<<12)|((imm & 0x1F)<<7)|0x23
+end
+
+@says "U-type upper-immediate word: imm[31:12] | rd[11:7] | op[6:0]"
+@from "RISC-V Unprivileged ISA v20191213, §2.2 Base Instruction Formats (U-type)"
+rule rv.u op, d, imm => emit 4, (imm & 0xFFFFF000)|(d<<7)|op
+
+@says "J-type jump-and-link with scattered imm[20|10:1|11|19:12] (±1 MiB)"
+@from "RISC-V Unprivileged ISA v20191213, §2.5.1 Unconditional Jumps (JAL)"
+rule rv.jal d, off
+    assert fits(21, off) & (off & 1) == 0
+    emit 4, (((off>>20)&1)<<31)|(((off>>1)&0x3FF)<<21)|(((off>>11)&1)<<20)|(((off>>12)&0xFF)<<12)|(d<<7)|0x6F
+end
+
+@says "B-type conditional branch with scattered imm[12|10:5|4:1|11] (±4 KiB)"
+@from "RISC-V Unprivileged ISA v20191213, §2.5.2 Conditional Branches (B-type)"
+rule rv.b f3, s1, s2, off
+    assert fits(13, off) & (off & 1) == 0
+    emit 4, (((off>>12)&1)<<31)|(((off>>5)&0x3F)<<25)|(s2<<20)|(s1<<15)|(f3<<12)|(((off>>1)&0xF)<<8)|(((off>>11)&1)<<7)|0x63
+end
+
+@says "ratcheted conditional branch: 4B B-type within ±4 KiB, else inverted B-type over 4B JAL (±1 MiB)"
+@from "RISC-V Unprivileged ISA v20191213, §2.5.2 Conditional Branches + §2.5.1 JAL"
+rule rv.bcc f3, s1, s2, t
+| fits(13, t - $) & ((t - $) & 1) == 0
+    rv.b f3, s1, s2, t - $
+|
+    rv.b f3 ^ 1, s1, s2, 8
+    rv.jal 0, t - ($ + 4)
+end
+
+; ---- Upper immediates & constant materialization ----
+
+@from "RISC-V Unprivileged ISA v20191213, §2.4.1 Integer Register-Immediate (LUI)"
+rule lui d:reg, imm => rv.u 0x37, d, imm
+
+@from "RISC-V Unprivileged ISA v20191213, §2.4.1 Integer Register-Immediate (AUIPC)"
+rule auipc d:reg, imm => rv.u 0x17, d, imm
+
+@says "materialise signed 31/32-bit constant into d using 1 (ADDI) or 2 (LUI+ADDI) instructions"
+@from "RISC-V Unprivileged ISA v20191213, §2.4.1 LUI / ADDI"
+rule rv.li32 d, v
+| fits(12, v)
+    rv.i 0, 0x13, d, 0, v
+|
+    let .hi = (v + 0x800) & -4096
+    let .lo = v - .hi
+    rv.u 0x37, d, .hi
+    if .lo != 0
+        rv.i 0, 0x13, d, d, .lo
+    end
+end
+
+@says "materialise arbitrary 64-bit constant into d (1..8 instructions, exact for all 2^64 values)"
+@from "RISC-V Unprivileged ISA v20191213, §2.4.1 / §5.2 RV64I LUI, ADDI, SLLI"
+rule li d:reg, v
+| fits(12, v)
+    rv.i 0, 0x13, d, 0, v
+| fits(32, v) & fits(32, v + 0x800)
+    rv.li32 d, v
+|
+    let .u0 = v & 0x7FF
+    let .u1 = (v >> 11) & 0x7FF
+    let .u2 = (v >> 22) & 0x7FF
+    let .hi = v >> 33
+    rv.li32 d, .hi
+    emit 4, (11<<20)|(d<<15)|(1<<12)|(d<<7)|0x13
+    if .u2 != 0
+        rv.i 0, 0x13, d, d, .u2
+    end
+    emit 4, (11<<20)|(d<<15)|(1<<12)|(d<<7)|0x13
+    if .u1 != 0
+        rv.i 0, 0x13, d, d, .u1
+    end
+    emit 4, (11<<20)|(d<<15)|(1<<12)|(d<<7)|0x13
+    if .u0 != 0
+        rv.i 0, 0x13, d, d, .u0
+    end
+end
+
+; ---- RV64I Register-Immediate ALU & shifts ----
+
+@from "RISC-V Unprivileged ISA v20191213, §2.4.1 ADDI"
+rule addi  d:reg, s:reg, v => rv.i 0, 0x13, d, s, v
+@from "RISC-V Unprivileged ISA v20191213, §2.4.1 SLTI"
+rule slti  d:reg, s:reg, v => rv.i 2, 0x13, d, s, v
+@from "RISC-V Unprivileged ISA v20191213, §2.4.1 SLTIU"
+rule sltiu d:reg, s:reg, v => rv.i 3, 0x13, d, s, v
+@from "RISC-V Unprivileged ISA v20191213, §2.4.1 XORI"
+rule xori  d:reg, s:reg, v => rv.i 4, 0x13, d, s, v
+@from "RISC-V Unprivileged ISA v20191213, §2.4.1 ORI"
+rule ori   d:reg, s:reg, v => rv.i 6, 0x13, d, s, v
+@from "RISC-V Unprivileged ISA v20191213, §2.4.1 ANDI"
+rule andi  d:reg, s:reg, v => rv.i 7, 0x13, d, s, v
+
+@from "RISC-V Unprivileged ISA v20191213, §5.2 RV64I SLLI"
+rule slli d:reg, s:reg, n
+    assert n >= 0 & n < 64
+    emit 4, ((n & 63)<<20)|(s<<15)|(1<<12)|(d<<7)|0x13
+end
+@from "RISC-V Unprivileged ISA v20191213, §5.2 RV64I SRLI"
+rule srli d:reg, s:reg, n
+    assert n >= 0 & n < 64
+    emit 4, ((n & 63)<<20)|(s<<15)|(5<<12)|(d<<7)|0x13
+end
+@from "RISC-V Unprivileged ISA v20191213, §5.2 RV64I SRAI"
+rule srai d:reg, s:reg, n
+    assert n >= 0 & n < 64
+    emit 4, 0x40000000|((n & 63)<<20)|(s<<15)|(5<<12)|(d<<7)|0x13
+end
+
+; ---- RV64I Register-Register ALU & RV64M Multiply/Divide ----
+
+@from "RISC-V Unprivileged ISA v20191213, §2.4.2 ADD"
+rule add  d:reg, a:reg, b:reg => rv.r 0x00, 0, 0x33, d, a, b
+@from "RISC-V Unprivileged ISA v20191213, §2.4.2 SUB"
+rule sub  d:reg, a:reg, b:reg => rv.r 0x20, 0, 0x33, d, a, b
+@from "RISC-V Unprivileged ISA v20191213, §2.4.2 SLL"
+rule sll  d:reg, a:reg, b:reg => rv.r 0x00, 1, 0x33, d, a, b
+@from "RISC-V Unprivileged ISA v20191213, §2.4.2 SLT"
+rule slt  d:reg, a:reg, b:reg => rv.r 0x00, 2, 0x33, d, a, b
+@from "RISC-V Unprivileged ISA v20191213, §2.4.2 SLTU"
+rule sltu d:reg, a:reg, b:reg => rv.r 0x00, 3, 0x33, d, a, b
+@from "RISC-V Unprivileged ISA v20191213, §2.4.2 XOR"
+rule xor  d:reg, a:reg, b:reg => rv.r 0x00, 4, 0x33, d, a, b
+@from "RISC-V Unprivileged ISA v20191213, §2.4.2 SRL"
+rule srl  d:reg, a:reg, b:reg => rv.r 0x00, 5, 0x33, d, a, b
+@from "RISC-V Unprivileged ISA v20191213, §2.4.2 SRA"
+rule sra  d:reg, a:reg, b:reg => rv.r 0x20, 5, 0x33, d, a, b
+@from "RISC-V Unprivileged ISA v20191213, §2.4.2 OR"
+rule or   d:reg, a:reg, b:reg => rv.r 0x00, 6, 0x33, d, a, b
+@from "RISC-V Unprivileged ISA v20191213, §2.4.2 AND"
+rule and  d:reg, a:reg, b:reg => rv.r 0x00, 7, 0x33, d, a, b
+
+@from "RISC-V Unprivileged ISA v20191213, §7.1 M Extension (MUL)"
+rule mul  d:reg, a:reg, b:reg => rv.r 0x01, 0, 0x33, d, a, b
+@from "RISC-V Unprivileged ISA v20191213, §7.2 M Extension (DIV)"
+rule div  d:reg, a:reg, b:reg => rv.r 0x01, 4, 0x33, d, a, b
+@from "RISC-V Unprivileged ISA v20191213, §7.2 M Extension (DIVU)"
+rule divu d:reg, a:reg, b:reg => rv.r 0x01, 5, 0x33, d, a, b
+@from "RISC-V Unprivileged ISA v20191213, §7.2 M Extension (REM)"
+rule rem  d:reg, a:reg, b:reg => rv.r 0x01, 6, 0x33, d, a, b
+@from "RISC-V Unprivileged ISA v20191213, §7.2 M Extension (REMU)"
+rule remu d:reg, a:reg, b:reg => rv.r 0x01, 7, 0x33, d, a, b
+
+; ---- Loads & stores ----
+
+@from "RISC-V Unprivileged ISA v20191213, §2.6 / §5.3 Loads (LB, LH, LW, LD, LBU, LHU, LWU)"
+rule lb  d:reg, [b:reg + o] => rv.i 0, 0x03, d, b, o
+@from "RISC-V Unprivileged ISA v20191213, §2.6 LH"
+rule lh  d:reg, [b:reg + o] => rv.i 1, 0x03, d, b, o
+@from "RISC-V Unprivileged ISA v20191213, §2.6 LW"
+rule lw  d:reg, [b:reg + o] => rv.i 2, 0x03, d, b, o
+@from "RISC-V Unprivileged ISA v20191213, §5.3 LD"
+rule ld  d:reg, [b:reg + o] => rv.i 3, 0x03, d, b, o
+@from "RISC-V Unprivileged ISA v20191213, §2.6 LBU"
+rule lbu d:reg, [b:reg + o] => rv.i 4, 0x03, d, b, o
+@from "RISC-V Unprivileged ISA v20191213, §2.6 LHU"
+rule lhu d:reg, [b:reg + o] => rv.i 5, 0x03, d, b, o
+@from "RISC-V Unprivileged ISA v20191213, §5.3 LWU"
+rule lwu d:reg, [b:reg + o] => rv.i 6, 0x03, d, b, o
+
+@from "RISC-V Unprivileged ISA v20191213, §2.6 SB"
+rule sb [b:reg + o], s:reg => rv.s 0, s, b, o
+@from "RISC-V Unprivileged ISA v20191213, §2.6 SH"
+rule sh [b:reg + o], s:reg => rv.s 1, s, b, o
+@from "RISC-V Unprivileged ISA v20191213, §2.6 SW"
+rule sw [b:reg + o], s:reg => rv.s 2, s, b, o
+@from "RISC-V Unprivileged ISA v20191213, §5.3 SD"
+rule sd [b:reg + o], s:reg => rv.s 3, s, b, o
+
+; ---- Jumps, branches, and system ----
+
+@from "RISC-V Unprivileged ISA v20191213, §2.5.1 JAL"
+rule jal  d:reg, t => rv.jal d, t - $
+@from "RISC-V Unprivileged ISA v20191213, §2.5.1 JALR"
+rule jalr d:reg, s:reg, o => rv.i 0, 0x67, d, s, o
+
+@from "RISC-V Unprivileged ISA v20191213, §2.5.2 BEQ"
+rule beq  a:reg, b:reg, t => rv.bcc 0, a, b, t
+@from "RISC-V Unprivileged ISA v20191213, §2.5.2 BNE"
+rule bne  a:reg, b:reg, t => rv.bcc 1, a, b, t
+@from "RISC-V Unprivileged ISA v20191213, §2.5.2 BLT"
+rule blt  a:reg, b:reg, t => rv.bcc 4, a, b, t
+@from "RISC-V Unprivileged ISA v20191213, §2.5.2 BGE"
+rule bge  a:reg, b:reg, t => rv.bcc 5, a, b, t
+@from "RISC-V Unprivileged ISA v20191213, §2.5.2 BLTU"
+rule bltu a:reg, b:reg, t => rv.bcc 6, a, b, t
+@from "RISC-V Unprivileged ISA v20191213, §2.5.2 BGEU"
+rule bgeu a:reg, b:reg, t => rv.bcc 7, a, b, t
+
+@from "RISC-V Unprivileged ISA v20191213, §2.8 Environment Call (ECALL)"
+rule ecall => emit 4, 0x00000073
+@from "RISC-V Unprivileged ISA v20191213, §2.4.1 NOP (ADDI x0, x0, 0)"
+rule nop   => emit 4, 0x00000013
