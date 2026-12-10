@@ -186,17 +186,19 @@ sym_intern:
 
 .search:
     jeq s4, 0, .create
-    ld r0, [s4 + SYM_HASH]
+    as s4, *Sym
+    get r0, s4, Sym.hash
     jne r0, s2, .next
-    ld r0, [s4 + SYM_LEN]
+    get r0, s4, Sym.len
     jne r0, s1, .next
-    ld r0, [s4 + SYM_NAME]
+    get r0, s4, Sym.name
     mov r1, s0
     mov r2, s1
     call mem_eq
     jne r0, 0, .found
 .next:
-    ld s4, [s4 + SYM_NEXT]
+    as s4, *Sym
+    get s4, s4, Sym.next
     jmp .search
 
 .create:
@@ -212,14 +214,19 @@ sym_intern:
     mov r1, s1
     add r1, 1
     call arena_alloc
-    st [s4 + SYM_NAME], r0
+    as s4, *Sym
+    as r0, t.ptr
+    as s1, t.i64
+    as s2, t.u64
+    set s4, Sym.name, r0
     mov r1, s0
     mov r2, s1
     call mem_copy
-    st [s4 + SYM_LEN], s1
-    st [s4 + SYM_HASH], s2
+    set s4, Sym.len, s1
+    set s4, Sym.hash, s2
     ld r0, [s3 + 0]
-    st [s4 + SYM_NEXT], r0
+    as r0, t.ptr
+    set s4, Sym.next, r0
     st [s3 + 0], s4
 
 .found:
@@ -628,7 +635,8 @@ load_file:
     mov r1, r0
     mov r0, s0
     call sym_intern
-    ld s0, [r0 + SYM_NAME]                  ; s0 = interned path char*
+    as r0, *Sym
+    get s0, r0, Sym.name                    ; s0 = interned path char*
     set s4, 0                               ; s4 = 1-based line number
 
 .line_loop:
@@ -744,10 +752,15 @@ load_file:
     ; Build 32-byte Line record in scratch at ctx+208..239 and append to CTX_LINES
     mov r1, ctx
     add r1, 208
-    st [r1 + LINE_TOKS], r5
-    st [r1 + LINE_N], r6
-    st [r1 + LINE_FILE], s0
-    st [r1 + LINE_NUM], s4
+    as r1, *Line
+    as r5, *Tok
+    as r6, t.i64
+    as s0, t.ptr
+    as s4, t.i64
+    set r1, Line.toks, r5
+    set r1, Line.n, r6
+    set r1, Line.file, s0
+    set r1, Line.num, s4
     mov r0, ctx
     add r0, CTX_LINES
     set r2, LINE_SIZE
