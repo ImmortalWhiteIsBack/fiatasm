@@ -22,9 +22,10 @@ cap_lookup:
     begin
 .loop:
     jeq r0, 0, .done
-    ld r2, [r0 + CAP_NAME]
+    as r0, *Cap
+    get r2, r0, Cap.name
     jeq r2, r1, .done
-    ld r0, [r0 + CAP_NEXT]
+    get r0, r0, Cap.next
     jmp .loop
 .done:
     return
@@ -44,10 +45,15 @@ cap_bind:
     add r0, CTX_ARENA_S
     set r1, CAP_SIZE
     call arena_alloc
-    st [r0 + CAP_NAME], s1
-    st [r0 + CAP_TOKS], s2
-    st [r0 + CAP_NT], s3
-    st [r0 + CAP_NEXT], s0
+    as r0, *Cap
+    as s0, t.ptr
+    as s1, *Sym
+    as s2, *Tok
+    as s3, t.i64
+    set r0, Cap.name, s1
+    set r0, Cap.toks, s2
+    set r0, Cap.nt, s3
+    set r0, Cap.next, s0
     pop s3
     pop s2
     pop s1
@@ -69,10 +75,15 @@ cap_hold:
     add r0, CTX_ARENA_S
     set r1, CAP_SIZE
     call arena_alloc
-    st [r0 + CAP_NAME], s1
-    st [r0 + CAP_ITEMS], s2
-    st [r0 + CAP_NI], s3
-    st [r0 + CAP_NEXT], s0
+    as r0, *Cap
+    as s0, t.ptr
+    as s1, *Sym
+    as s2, *Item
+    as s3, t.i64
+    set r0, Cap.name, s1
+    set r0, Cap.items, s2
+    set r0, Cap.ni, s3
+    set r0, Cap.next, s0
     pop s3
     pop s2
     pop s1
@@ -1018,9 +1029,13 @@ shape_fit:
     jeq r0, 0, .fail
     pop r1                                  ; caps
     pop r6                                  ; win
-    st [r6 + WIN_SHAPE], s0
-    st [r6 + WIN_CAPS], r1
-    st [r6 + WIN_USED], s4
+    as r6, *Win
+    as s0, *Shape
+    as r1, *Cap
+    as s4, t.i64
+    set r6, Win.shape, s0
+    set r6, Win.caps, r1
+    set r6, Win.used, s4
     set r0, 1
     jmp .exit_nopop
 
