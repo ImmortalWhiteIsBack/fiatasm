@@ -1,0 +1,30 @@
+# x86-64 to AArch64 Translation Design Note (M6b)
+
+`lib/x64-on-a64.fi` translates x86-64 assembly source directly into AArch64 machine code using ordinary Fiat rules and ghost registers. This note documents the design boundaries for **system calls** and **memory ordering** before implementing them.
+
+## 1. Flag semantics (implemented)
+
+- Ghost `fl = 1` means AArch64 `NZCV` holds exact comparison flags from `cmp` (where `b.eq`, `b.ne`, `b.lt`, `b.ge`, `b.le`, `b.gt`, `b.lo`, `b.hs`, `b.ls`, `b.hi` match x86 `je`, `jne`, `jl`, `jge`, `jle`, `jg`, `jb`, `jae`, `jbe`, `ja`).
+- Ghost `zr = reg` means x86 `ZF` mirrors whether `reg == 0` (set by `add`, `sub`, `and`, `or`, `xor`, `neg`, `test`).
+- Both ghosts are automatically forgotten at every label (`SPEC.md` §5.2). Any conditional jump whose flags cannot be vouched for fails at assembly time with `assert`.
+- Arithmetic instructions (`add`, `sub`) do **not** vouch for carry/overflow (`CF`/`OF`), so unsigned/signed ordered jumps after `add`/`sub` are refused unless preceded by `cmp`.
+
+## 2. System calls (design)
+
+Linux x86-64 and Linux AArch64 differ in three ways:
+
+1. **Register ABI:**
+   - x86-64: syscall number in `rax`; args in `rdi, rsi, rdx, r10, r8, r9`; return in `rax`; `rcx` and `r11` clobbered.
+   - AArch64: syscall number in `x8`; args in `x0..x5`; return in `x0`; `x0` overwritten.
+2. **Syscall numbers:** completely distinct tables (e.g. `write`: 1 vs 64; `exit`: 60 vs 93; `mmap`: 9 vs 222).
+3. **Removed legacy syscalls on AArch64:** `open` (x86-64 #2) does not exist on AArch64; it must be rewritten to `openat(AT_FDCWD=-100, path, flags, mode)` (#56). Similarly `stat`/`unlink`/`mkdir` become `*at` variants.
+
+**Rule:** static translation can only translate `syscall` when the syscall number is statically known (tracked via a ghost `sys_nr` set by `mov rax, imm` and forgotten on any write to `rax` or label). Unknown dynamic syscall numbers must be refused with `assert known(sys_nr)` rather than emitting a broken `svc 0`.
+
+## 3. Memory ordering (design)
+
+x86-64 implements Total Store Order (TSO): every load has acquire semantics, every store has release semantics, and only store-load reordering is permitted (`mfence` or `lock` restores full sequential consistency). AArch64 is weakly ordered (loads and stores may reorder freely across addresses).
+
+**Translation modes (opt-in via overlay or library flag):**
+- **Single-threaded / data-race-free (default):** plain `ldr`/`str` for ordinary memory ops; `mfence` -> `dmb ish`; `lfence` -> `dmb ishld`; `sfence` -> `dmb ishst`; `lock.xadd` -> `ldaddal`; `lock.cmpxchg` -> `casal`.
+- **Strict TSO preservation (for lock-free concurrent x86-64 code):** lower loads to `ldar` and stores to `stlr` (or wrap with `dmb ish` where addressing modes require base+offset), paying the AArch64 barrier cost only when requested via an overlay (`--with lib/tso.fi`).

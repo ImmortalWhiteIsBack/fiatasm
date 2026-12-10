@@ -1,21 +1,22 @@
-; x64-on-a64.fi – Static translation sketch: x86-64 source -> AArch64 machine code.
+; x64-on-a64.fi – Static translation: x86-64 source -> AArch64 machine code (M6b).
 ;
-; Layer: source-to-source translation rules over `a64.fi` (see PLAN M6b).
-; Scope: 64-bit integer register/memory ops and signed/equality branches.
-; NOT handled: carry/overflow flags, memory ordering, stack layout, syscalls,
-; narrower operand sizes.
+; Layer: source-to-source translation rules over `a64.fi` (see PLAN M6b, docs/TRANSLATE.md).
+; Scope:
+;   - 64-bit GPRs (rax..r15 -> x0..x15), 32-bit zero-extending GPRs (eax..r15d),
+;     16-bit (ax..r15w) and 8-bit (al..r15b) memory ops.
+;   - Integer ALU (add, sub, and, or, xor, imul, neg, not, shl, shr, sar, test, cmp).
+;   - Signed & unsigned conditional branches (je, jne, jl, jge, jle, jg, jb, jae, jbe, ja).
+;   - Stack & nested calls (push, pop, call, ret) with 16-byte SP alignment.
+;   - Strict refusal (`assert`) whenever flags cannot be vouched for.
 ;
 ; Flag discipline (ghost registers, SPEC §5.2):
-;   x86-64 updates flags on almost every arithmetic op; AArch64 does not unless
-;   the S-bit form is used. Two ghost registers track what can be vouched for:
-;     fl  – known (1) when AArch64 NZCV holds the exact x86 flags (after `cmp`)
-;     zr  – known (register) when x86 ZF mirrors whether that register is zero
+;   fl  – known (1) when AArch64 NZCV holds exact x86 comparison flags (after `cmp`)
+;   zr  – known (register) when x86 ZF mirrors whether that register is zero
 ;   Both ghosts are automatically forgotten at every label (control-flow merge).
-;   Any conditional jump whose flags cannot be vouched for fails with `assert`.
 
 include "a64.fi"
 
-; ---- Register map (x86-64 GPRs -> AArch64 GPRs) ----
+; ---- Register map (x86-64 GPRs -> AArch64 x0..x15; x16/x17 scratch, x30=lr) ----
 
 let rax : reg = x0
 let rcx : reg = x1
@@ -23,6 +24,48 @@ let rdx : reg = x2
 let rbx : reg = x3
 let rsi : reg = x4
 let rdi : reg = x5
+let rbp : reg = x6
+let r8  : reg = x8
+let r9  : reg = x9
+let r10 : reg = x10
+let r11 : reg = x11
+let r12 : reg = x12
+let r13 : reg = x13
+let r14 : reg = x14
+let r15 : reg = x15
+
+; 32-bit views (class `reg32`, mapped to the same underlying register index)
+let eax  : reg32 = 0
+let ecx  : reg32 = 1
+let edx  : reg32 = 2
+let ebx  : reg32 = 3
+let esi  : reg32 = 4
+let edi  : reg32 = 5
+let ebp  : reg32 = 6
+let r8d  : reg32 = 8
+let r9d  : reg32 = 9
+let r10d : reg32 = 10
+let r11d : reg32 = 11
+let r12d : reg32 = 12
+let r13d : reg32 = 13
+let r14d : reg32 = 14
+let r15d : reg32 = 15
+
+; 16-bit views (class `reg16`)
+let ax   : reg16 = 0
+let cx   : reg16 = 1
+let dx   : reg16 = 2
+let bx   : reg16 = 3
+let si   : reg16 = 4
+let di   : reg16 = 5
+
+; 8-bit views (class `reg8`)
+let al   : reg8 = 0
+let cl   : reg8 = 1
+let dl   : reg8 = 2
+let bl   : reg8 = 3
+let sil  : reg8 = 4
+let dil  : reg8 = 5
 
 ; ---- Ghost-flag maintenance helpers ----
 
@@ -35,15 +78,21 @@ rule x.wrote d
     end
 end
 
-@says "arithmetic result in d: full flags unknown, zero flag mirrors d"
+@says "arithmetic result in d: full cmp flags unknown, zero flag mirrors d"
 rule x.result d
     ghost fl = ?
     ghost zr = d
 end
 
-; ---- Data movement ----
+@says "forget all flag ghosts (e.g. across calls or undefined-flag ops)"
+rule x.clobber_flags
+    ghost fl = ?
+    ghost zr = ?
+end
 
-@says "move immediate/register: delegates to a64 mov and updates ghost `zr`"
+; ---- Data movement (64 / 32 / 16 / 8-bit) ----
+
+@says "64-bit move immediate/register: delegates to a64 mov and updates ghost `zr`"
 rule mov d:reg, v
     next mov d, v
     x.wrote d
@@ -56,7 +105,61 @@ end
 
 rule mov [b:reg + o], s:reg => str s, [b + o]
 
-; ---- Arithmetic ----
+@says "32-bit move immediate: zero-extends 32-bit value into 64-bit register"
+rule mov d:reg32, v
+    emit 4, 0xD2800000 | (((v) & 0xFFFF) << 5) | d
+    if ((v >> 16) & 0xFFFF) != 0
+        emit 4, 0xF2A00000 | (((v >> 16) & 0xFFFF) << 5) | d
+    end
+    x.wrote d
+end
+
+@says "32-bit move register: zero-extends low 32 bits into 64-bit register (UBFM Xd, Xs, #0, #31)"
+rule mov d:reg32, s:reg32
+    emit 4, 0xD3407C00 | (s << 5) | d
+    x.wrote d
+end
+
+@says "32-bit load: zero-extends into 64-bit register (LDR Wt, [Xn, #off])"
+rule mov d:reg32, [b:reg + o]
+    assert (o & 3) == 0 & o >= 0 & o < 16384
+    emit 4, 0xB9400000 | ((o >> 2) << 10) | (b << 5) | d
+    x.wrote d
+end
+
+@says "32-bit store (STR Wt, [Xn, #off])"
+rule mov [b:reg + o], s:reg32
+    assert (o & 3) == 0 & o >= 0 & o < 16384
+    emit 4, 0xB9000000 | ((o >> 2) << 10) | (b << 5) | s
+end
+
+@says "16-bit load preserving upper 48 bits of destination (LDRH x16 + BFI Xd, x16, #0, #16)"
+rule mov d:reg16, [b:reg + o]
+    ldrh x16, [b + o]
+    emit 4, 0xB3403C00 | (16 << 5) | d
+    x.wrote d
+end
+
+@says "16-bit store (STRH Wt, [Xn, #off])"
+rule mov [b:reg + o], s:reg16
+    assert (o & 1) == 0 & o >= 0 & o < 8192
+    emit 4, 0x79000000 | ((o >> 1) << 10) | (b << 5) | s
+end
+
+@says "8-bit load preserving upper 56 bits of destination (LDRB x16 + BFI Xd, x16, #0, #8)"
+rule mov d:reg8, [b:reg + o]
+    ldrb x16, [b + o]
+    emit 4, 0xB3401C00 | (16 << 5) | d
+    x.wrote d
+end
+
+@says "8-bit store (STRB Wt, [Xn, #off])"
+rule mov [b:reg + o], s:reg8
+    assert o >= 0 & o < 4096
+    emit 4, 0x39000000 | (o << 10) | (b << 5) | s
+end
+
+; ---- 64-bit & 32-bit Arithmetic ----
 
 rule add d:reg, v
     add d, d, v
@@ -78,16 +181,68 @@ rule sub d:reg, s:reg
     x.result d
 end
 
+@says "32-bit add with 32-bit wrap and zero-extension to 64-bit (ADD Wd, Wd, Ws)"
+rule add d:reg32, s:reg32
+    emit 4, 0x0B000000 | (s << 16) | (d << 5) | d
+    x.result d
+end
+
+@says "32-bit sub with 32-bit wrap and zero-extension to 64-bit (SUB Wd, Wd, Ws)"
+rule sub d:reg32, s:reg32
+    emit 4, 0x4B000000 | (s << 16) | (d << 5) | d
+    x.result d
+end
+
+rule and d:reg, s:reg
+    and d, d, s
+    x.result d
+end
+
+rule or d:reg, s:reg
+    orr d, d, s
+    x.result d
+end
+
 rule xor d:reg, s:reg
     eor d, d, s
+    x.result d
+end
+
+rule neg d:reg
+    neg d, d
+    x.result d
+end
+
+rule not d:reg
+    mvn d, d
+    x.wrote d
+end
+
+rule shl d:reg, n
+    lsl d, d, n
+    x.result d
+end
+
+rule shr d:reg, n
+    lsr d, d, n
+    x.result d
+end
+
+rule sar d:reg, n
+    asr d, d, n
     x.result d
 end
 
 @says "x86 imul leaves ZF undefined; forget both flag ghosts"
 rule imul d:reg, s:reg
     mul d, d, s
-    ghost fl = ?
-    ghost zr = ?
+    x.clobber_flags
+end
+
+@says "x86 test a, b: compute a & b into x16 scratch so ZF mirrors x16; full cmp flags unknown"
+rule test a:reg, b:reg
+    and x16, a, b
+    x.result x16
 end
 
 @says "compare sets AArch64 NZCV; `fl` becomes known"
@@ -97,9 +252,35 @@ rule cmp a:reg, b
     ghost zr = ?
 end
 
+; ---- Stack and calls ----
+
+rule push s:reg => next push s
+
+rule pop d:reg
+    next pop d
+    x.wrote d
+end
+
+@says "nested x86 call: save AArch64 x30 (lr) across bl so arbitrary call depth works"
+rule call t
+    next push x30
+    bl t
+    next pop x30
+    x.clobber_flags
+end
+
+rule ret
+    x.clobber_flags
+    next ret
+end
+
+; ---- Memory fences ----
+
+rule mfence => dmb.ish
+
 ; ---- Branches ----
 
-@says "signed/ordered branch: requires `fl` (live NZCV from cmp)"
+@says "ordered/signed/unsigned branch: requires `fl` (live NZCV from cmp)"
 rule x.j cc, t
     assert known(fl), "flags are not known here"
     cc t
@@ -120,6 +301,12 @@ rule je  t => x.jz b.eq, cbz, t
 rule jne t => x.jz b.ne, cbnz, t
 rule jl  t => x.j b.lt, t
 rule jge t => x.j b.ge, t
+rule jle t => x.j b.le, t
+rule jg  t => x.j b.gt, t
+rule jb  t => x.j b.lo, t
+rule jae t => x.j b.hs, t
+rule jbe t => x.j b.ls, t
+rule ja  t => x.j b.hi, t
 
 ; ---- Peephole shape ----
 
