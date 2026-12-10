@@ -17,30 +17,70 @@
 ; Section headers (after .data, outside PT_LOAD):
 ;   [0] SHT_NULL, [1] .rodata, [2] .text, [3] .data, [4] .bss (SHT_NOBITS), [5] .shstrtab
 
+include "elf-types.fi"
+
 let BASE = 0x400000
 org BASE
 image:
 
-; Elf64_Ehdr (64 bytes)
-emit 1, 0x7F, "ELF", 2, 1, 1               ; EI_MAG, ELFCLASS64, ELFDATA2LSB, EV_CURRENT
-fill 9                                      ; EI_OSABI..EI_PAD
-emit 2, 2, ELF_MACHINE                      ; e_type = ET_EXEC (2), e_machine
-emit 4, 1                                   ; e_version = EV_CURRENT (1)
-emit 8, start, 64, shdr_start - image       ; e_entry, e_phoff = 64, e_shoff
-emit 4, 0                                   ; e_flags = 0
-emit 2, 64, 56, 3, 64, 6, 5                 ; e_ehsize, e_phentsize, e_phnum=3, e_shentsize, e_shnum=6, e_shstrndx=5
+init Elf64_Ehdr
+    init.set Elf64_Ehdr.mag0,      0x7F
+    init.set Elf64_Ehdr.mag1,      'E'
+    init.set Elf64_Ehdr.mag2,      'L'
+    init.set Elf64_Ehdr.mag3,      'F'
+    init.set Elf64_Ehdr.class,     2        ; ELFCLASS64
+    init.set Elf64_Ehdr.data,      1        ; ELFDATA2LSB
+    init.set Elf64_Ehdr.iversion,  1        ; EV_CURRENT
+    init.set Elf64_Ehdr.type,      2        ; ET_EXEC
+    init.set Elf64_Ehdr.machine,   ELF_MACHINE
+    init.set Elf64_Ehdr.version,   1        ; EV_CURRENT
+    init.set Elf64_Ehdr.entry,     start
+    init.set Elf64_Ehdr.phoff,     ty_size[Elf64_Ehdr]
+    init.set Elf64_Ehdr.shoff,     shdr_start - image
+    init.set Elf64_Ehdr.flags,     0
+    init.set Elf64_Ehdr.ehsize,    ty_size[Elf64_Ehdr]
+    init.set Elf64_Ehdr.phentsize, ty_size[Elf64_Phdr]
+    init.set Elf64_Ehdr.phnum,     3
+    init.set Elf64_Ehdr.shentsize, ty_size[Elf64_Shdr]
+    init.set Elf64_Ehdr.shnum,     6
+    init.set Elf64_Ehdr.shstrndx,  5
+init.end
 
 ; Elf64_Phdr[0]: R (headers + .rodata)
-emit 4, 1, 4                                ; PT_LOAD (1), PF_R (4)
-emit 8, 0, BASE, BASE, ro_end - image, ro_end - image, 0x1000
+init Elf64_Phdr
+    init.set Elf64_Phdr.type,   1           ; PT_LOAD
+    init.set Elf64_Phdr.flags,  4           ; PF_R
+    init.set Elf64_Phdr.offset, 0
+    init.set Elf64_Phdr.vaddr,  BASE
+    init.set Elf64_Phdr.paddr,  BASE
+    init.set Elf64_Phdr.filesz, ro_end - image
+    init.set Elf64_Phdr.memsz,  ro_end - image
+    init.set Elf64_Phdr.align,  0x1000
+init.end
 
 ; Elf64_Phdr[1]: RX (.text)
-emit 4, 1, 5                                ; PT_LOAD (1), PF_R|PF_X (5)
-emit 8, text_start - image, text_start, text_start, text_end - text_start, text_end - text_start, 0x1000
+init Elf64_Phdr
+    init.set Elf64_Phdr.type,   1           ; PT_LOAD
+    init.set Elf64_Phdr.flags,  5           ; PF_R | PF_X
+    init.set Elf64_Phdr.offset, text_start - image
+    init.set Elf64_Phdr.vaddr,  text_start
+    init.set Elf64_Phdr.paddr,  text_start
+    init.set Elf64_Phdr.filesz, text_end - text_start
+    init.set Elf64_Phdr.memsz,  text_end - text_start
+    init.set Elf64_Phdr.align,  0x1000
+init.end
 
 ; Elf64_Phdr[2]: RW (.data + .bss)
-emit 4, 1, 6                                ; PT_LOAD (1), PF_R|PF_W (6)
-emit 8, data_start - image, data_start, data_start, data_end - data_start, (data_end - data_start) + bss_size, 0x1000
+init Elf64_Phdr
+    init.set Elf64_Phdr.type,   1           ; PT_LOAD
+    init.set Elf64_Phdr.flags,  6           ; PF_R | PF_W
+    init.set Elf64_Phdr.offset, data_start - image
+    init.set Elf64_Phdr.vaddr,  data_start
+    init.set Elf64_Phdr.paddr,  data_start
+    init.set Elf64_Phdr.filesz, data_end - data_start
+    init.set Elf64_Phdr.memsz,  (data_end - data_start) + bss_size
+    init.set Elf64_Phdr.align,  0x1000
+init.end
 
 fill (0-$) & 15
 ro_start:
@@ -60,11 +100,8 @@ rule elf.data
 end
 
 @says "emit one 64-byte Elf64_Shdr entry"
-rule elf.shdr name, typ, flags, addr, off, sz, link, info, align, entsz
-    emit 4, name, typ
-    emit 8, flags, addr, off, sz
-    emit 4, link, info
-    emit 8, align, entsz
+rule elf.shdr name, typ, flags, addr, off, sz, link, info, al, entsz
+    elf.shdr_entry name, typ, flags, addr, off, sz, link, info, al, entsz
 end
 
 @says "close .data, reserve bsz bytes of zero-filled .bss at bss_start, and emit section table"

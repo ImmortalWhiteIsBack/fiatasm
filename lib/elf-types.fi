@@ -1,0 +1,94 @@
+; elf-types.fi – Standard ELF64 header and table structs via `lib/types.fi`.
+;
+; Layer: binary format types (shared by `elf.fi`, `elf-seg.fi`, `elf-obj.fi`).
+; Spec: System V ABI, ELF64 Object File Format.
+;
+; Provides:
+;   Elf64_Ehdr (64 bytes), Elf64_Phdr (56 bytes), Elf64_Shdr (64 bytes),
+;   Elf64_Sym  (24 bytes), Elf64_Rela (24 bytes), plus `elf.shdr_entry` helper.
+
+include "types.fi"
+
+struct Elf64_Ehdr
+    field Elf64_Ehdr.mag0      :: t.u8      ; 0x7F
+    field Elf64_Ehdr.mag1      :: t.u8      ; 'E'
+    field Elf64_Ehdr.mag2      :: t.u8      ; 'L'
+    field Elf64_Ehdr.mag3      :: t.u8      ; 'F'
+    field Elf64_Ehdr.class     :: t.u8      ; ELFCLASS64 = 2
+    field Elf64_Ehdr.data      :: t.u8      ; ELFDATA2LSB = 1
+    field Elf64_Ehdr.iversion  :: t.u8      ; EV_CURRENT = 1
+    field Elf64_Ehdr.pad       :: t.u8 [ 9 ]; EI_OSABI..EI_PAD (zeroed)
+    field Elf64_Ehdr.type      :: t.u16     ; ET_REL = 1, ET_EXEC = 2
+    field Elf64_Ehdr.machine   :: t.u16     ; EM_X86_64 = 62, EM_AARCH64 = 183, EM_RISCV = 243, EM_BPF = 247
+    field Elf64_Ehdr.version   :: t.u32     ; EV_CURRENT = 1
+    field Elf64_Ehdr.entry     :: t.u64
+    field Elf64_Ehdr.phoff     :: t.u64
+    field Elf64_Ehdr.shoff     :: t.u64
+    field Elf64_Ehdr.flags     :: t.u32
+    field Elf64_Ehdr.ehsize    :: t.u16     ; 64
+    field Elf64_Ehdr.phentsize :: t.u16     ; 56 (or 0)
+    field Elf64_Ehdr.phnum     :: t.u16
+    field Elf64_Ehdr.shentsize :: t.u16     ; 64 (or 0)
+    field Elf64_Ehdr.shnum     :: t.u16
+    field Elf64_Ehdr.shstrndx  :: t.u16
+struct.end
+assert ty_size[Elf64_Ehdr] == 64, "Elf64_Ehdr must be 64 bytes"
+
+struct Elf64_Phdr
+    field Elf64_Phdr.type   :: t.u32        ; PT_LOAD = 1
+    field Elf64_Phdr.flags  :: t.u32        ; PF_X = 1, PF_W = 2, PF_R = 4
+    field Elf64_Phdr.offset :: t.u64
+    field Elf64_Phdr.vaddr  :: t.u64
+    field Elf64_Phdr.paddr  :: t.u64
+    field Elf64_Phdr.filesz :: t.u64
+    field Elf64_Phdr.memsz  :: t.u64
+    field Elf64_Phdr.align  :: t.u64
+struct.end
+assert ty_size[Elf64_Phdr] == 56, "Elf64_Phdr must be 56 bytes"
+
+struct Elf64_Shdr
+    field Elf64_Shdr.name      :: t.u32
+    field Elf64_Shdr.type      :: t.u32
+    field Elf64_Shdr.flags     :: t.u64
+    field Elf64_Shdr.addr      :: t.u64
+    field Elf64_Shdr.offset    :: t.u64
+    field Elf64_Shdr.size      :: t.u64
+    field Elf64_Shdr.link      :: t.u32
+    field Elf64_Shdr.info      :: t.u32
+    field Elf64_Shdr.addralign :: t.u64
+    field Elf64_Shdr.entsize   :: t.u64
+struct.end
+assert ty_size[Elf64_Shdr] == 64, "Elf64_Shdr must be 64 bytes"
+
+struct Elf64_Sym
+    field Elf64_Sym.name  :: t.u32
+    field Elf64_Sym.info  :: t.u8
+    field Elf64_Sym.other :: t.u8
+    field Elf64_Sym.shndx :: t.u16
+    field Elf64_Sym.value :: t.u64
+    field Elf64_Sym.size  :: t.u64
+struct.end
+assert ty_size[Elf64_Sym] == 24, "Elf64_Sym must be 24 bytes"
+
+struct Elf64_Rela
+    field Elf64_Rela.offset :: t.u64
+    field Elf64_Rela.info   :: t.u64
+    field Elf64_Rela.addend :: t.i64
+struct.end
+assert ty_size[Elf64_Rela] == 24, "Elf64_Rela must be 24 bytes"
+
+@says "emit one 64-byte Elf64_Shdr entry via checked struct init"
+rule elf.shdr_entry name, typ, flags, addr, off, sz, link, info, al, entsz
+    init Elf64_Shdr
+        init.set Elf64_Shdr.name,      name
+        init.set Elf64_Shdr.type,      typ
+        init.set Elf64_Shdr.flags,     flags
+        init.set Elf64_Shdr.addr,      addr
+        init.set Elf64_Shdr.offset,    off
+        init.set Elf64_Shdr.size,      sz
+        init.set Elf64_Shdr.link,      link
+        init.set Elf64_Shdr.info,      info
+        init.set Elf64_Shdr.addralign, al
+        init.set Elf64_Shdr.entsize,   entsz
+    init.end
+end

@@ -15,20 +15,39 @@
 ;
 ; Note: separate R / RX / RW segments and real .bss land in PLAN M5.
 
+include "elf-types.fi"
+
 let BASE = 0x400000
 org BASE
 image:
 
-; Elf64_Ehdr (64 bytes)
-emit 1, 0x7F, "ELF", 2, 1, 1               ; EI_MAG, ELFCLASS64, ELFDATA2LSB, EV_CURRENT
-fill 9                                      ; EI_OSABI..EI_PAD (zeroed)
-emit 2, 2, ELF_MACHINE                      ; e_type = ET_EXEC (2), e_machine
-emit 4, 1                                   ; e_version = EV_CURRENT (1)
-emit 8, start, 64, 0                        ; e_entry, e_phoff = 64, e_shoff = 0
-emit 4, 0                                   ; e_flags = 0
-emit 2, 64, 56, 1, 0, 0, 0                  ; e_ehsize, e_phentsize, e_phnum=1, sh* = 0
+init Elf64_Ehdr
+    init.set Elf64_Ehdr.mag0,      0x7F
+    init.set Elf64_Ehdr.mag1,      'E'
+    init.set Elf64_Ehdr.mag2,      'L'
+    init.set Elf64_Ehdr.mag3,      'F'
+    init.set Elf64_Ehdr.class,     2        ; ELFCLASS64
+    init.set Elf64_Ehdr.data,      1        ; ELFDATA2LSB
+    init.set Elf64_Ehdr.iversion,  1        ; EV_CURRENT
+    init.set Elf64_Ehdr.type,      2        ; ET_EXEC
+    init.set Elf64_Ehdr.machine,   ELF_MACHINE
+    init.set Elf64_Ehdr.version,   1        ; EV_CURRENT
+    init.set Elf64_Ehdr.entry,     start
+    init.set Elf64_Ehdr.phoff,     ty_size[Elf64_Ehdr]
+    init.set Elf64_Ehdr.shoff,     0
+    init.set Elf64_Ehdr.flags,     0
+    init.set Elf64_Ehdr.ehsize,    ty_size[Elf64_Ehdr]
+    init.set Elf64_Ehdr.phentsize, ty_size[Elf64_Phdr]
+    init.set Elf64_Ehdr.phnum,     1
+init.end
 
-; Elf64_Phdr (56 bytes)
-emit 4, 1, 7                                ; p_type = PT_LOAD (1), p_flags = PF_R|PF_W|PF_X (7)
-emit 8, 0, BASE, BASE, image_end - image, bss_end - image, 0x1000
-                                            ; p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align
+init Elf64_Phdr
+    init.set Elf64_Phdr.type,   1           ; PT_LOAD
+    init.set Elf64_Phdr.flags,  7           ; PF_R | PF_W | PF_X
+    init.set Elf64_Phdr.offset, 0
+    init.set Elf64_Phdr.vaddr,  BASE
+    init.set Elf64_Phdr.paddr,  BASE
+    init.set Elf64_Phdr.filesz, image_end - image
+    init.set Elf64_Phdr.memsz,  bss_end - image
+    init.set Elf64_Phdr.align,  0x1000
+init.end

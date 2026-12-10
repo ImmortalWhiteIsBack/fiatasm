@@ -18,6 +18,8 @@
 ;   [0] SHT_NULL       [1] .text       [2] .rela.text   [3] .symtab
 ;   [4] .strtab        [5] .shstrtab   [6] .note.GNU-stack (non-exec stack)
 
+include "elf-types.fi"
+
 let R_X86_64_64      = 1
 let R_X86_64_PC32    = 2
 let R_X86_64_PLT32   = 4
@@ -32,14 +34,28 @@ ghost obj_nrel[0]  = 0
 org 0
 obj_start:
 
-; Elf64_Ehdr (64 bytes): ET_REL (1), no program headers, 7 section headers
-emit 1, 0x7F, "ELF", 2, 1, 1               ; EI_MAG, ELFCLASS64, ELFDATA2LSB, EV_CURRENT
-fill 9                                      ; EI_OSABI..EI_PAD
-emit 2, 1, ELF_MACHINE                      ; e_type = ET_REL (1), e_machine
-emit 4, 1                                   ; e_version = EV_CURRENT (1)
-emit 8, 0, 0, shdr_start - obj_start        ; e_entry=0, e_phoff=0, e_shoff
-emit 4, 0                                   ; e_flags = 0
-emit 2, 64, 0, 0, 64, 7, 5                  ; e_ehsize, e_phentsize=0, e_phnum=0, e_shentsize, e_shnum=7, e_shstrndx=5
+init Elf64_Ehdr
+    init.set Elf64_Ehdr.mag0,      0x7F
+    init.set Elf64_Ehdr.mag1,      'E'
+    init.set Elf64_Ehdr.mag2,      'L'
+    init.set Elf64_Ehdr.mag3,      'F'
+    init.set Elf64_Ehdr.class,     2        ; ELFCLASS64
+    init.set Elf64_Ehdr.data,      1        ; ELFDATA2LSB
+    init.set Elf64_Ehdr.iversion,  1        ; EV_CURRENT
+    init.set Elf64_Ehdr.type,      1        ; ET_REL
+    init.set Elf64_Ehdr.machine,   ELF_MACHINE
+    init.set Elf64_Ehdr.version,   1        ; EV_CURRENT
+    init.set Elf64_Ehdr.entry,     0
+    init.set Elf64_Ehdr.phoff,     0
+    init.set Elf64_Ehdr.shoff,     shdr_start - obj_start
+    init.set Elf64_Ehdr.flags,     0
+    init.set Elf64_Ehdr.ehsize,    ty_size[Elf64_Ehdr]
+    init.set Elf64_Ehdr.phentsize, 0
+    init.set Elf64_Ehdr.phnum,     0
+    init.set Elf64_Ehdr.shentsize, ty_size[Elf64_Shdr]
+    init.set Elf64_Ehdr.shnum,     7
+    init.set Elf64_Ehdr.shstrndx,  5
+init.end
 
 text_start:
 
@@ -94,7 +110,11 @@ end
 @says "recursively emit Elf64_Rela entries [i..n)"
 rule obj.emit_relas i, n
 | i < n
-    emit 8, obj_roff[i], (obj_rsym[i] << 32) | obj_rtyp[i], obj_radd[i]
+    init Elf64_Rela
+        init.set Elf64_Rela.offset, obj_roff[i]
+        init.set Elf64_Rela.info,   (obj_rsym[i] << 32) | obj_rtyp[i]
+        init.set Elf64_Rela.addend, obj_radd[i]
+    init.end
     obj.emit_relas i + 1, n
 |
 end
@@ -102,10 +122,14 @@ end
 @says "recursively emit Elf64_Sym entries [i..n)"
 rule obj.emit_syms i, n
 | i < n
-    emit 4, obj_soff[i]
-    emit 1, obj_sinfo[i], 0
-    emit 2, obj_sshndx[i]
-    emit 8, obj_sval[i], 0
+    init Elf64_Sym
+        init.set Elf64_Sym.name,  obj_soff[i]
+        init.set Elf64_Sym.info,  obj_sinfo[i]
+        init.set Elf64_Sym.other, 0
+        init.set Elf64_Sym.shndx, obj_sshndx[i]
+        init.set Elf64_Sym.value, obj_sval[i]
+        init.set Elf64_Sym.size,  0
+    init.end
     obj.emit_syms i + 1, n
 |
 end
@@ -119,11 +143,8 @@ rule obj.emit_strs i, n
 end
 
 @says "emit one 64-byte Elf64_Shdr entry"
-rule obj.shdr name, typ, flags, addr, off, sz, link, info, align, entsz
-    emit 4, name, typ
-    emit 8, flags, addr, off, sz
-    emit 4, link, info
-    emit 8, align, entsz
+rule obj.shdr name, typ, flags, addr, off, sz, link, info, al, entsz
+    elf.shdr_entry name, typ, flags, addr, off, sz, link, info, al, entsz
 end
 
 @says "finish .text and emit .rela.text, .symtab, .strtab, .shstrtab, and section headers"
