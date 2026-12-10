@@ -4,6 +4,9 @@ Recurring pitfalls and their recoveries. Read before starting work; add an entry
 
 ## Entries
 
+- **Keep kernel metadata in signal context copies.** The x86-64 signal frame stores XSAVE metadata beside the x87/SSE register bytes. Overwriting the entire legacy area made Rosetta reject `rt_sigreturn`. Copy only the register area and verify a SIMD value across separate cells.
+- **A Docker guest can read ahead on scripted input.** Give the QEMU launcher a dedicated pipe and forward one line at a time through the guest's `:quit`. This leaves following commands for the host REPL. Keep direct terminal inheritance for interactive guests.
+
 - **Exercise terminal editing through a PTY.** Pipes cannot catch cursor, paste or terminal-mode bugs. On Darwin, termios may report the transient `PENDIN` bit after returning to canonical mode with input queued. Compare the restored settings with that bit masked.
   - Learned while testing the Fiat REPL (`#32`).
 

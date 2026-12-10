@@ -30,16 +30,16 @@ repl_terminal_init:
 .plain:
     lea r0, repl_state + RP_RAW_TERM
     lea r1, repl_state + RP_ORIG_TERM
-    set r2, 72
+    set r2, REPL_TERM_SIZE
     call mem_copy
-    ld r0, [s0 + RP_RAW_TERM + 24]
-    and r0, ~(0x100 | 8 | 0x400 | 0x80 | 0x10) ; ICANON/ECHO/IEXTEN/ISIG/ECHONL
-    st [s0 + RP_RAW_TERM + 24], r0
+    ld4 r0, [s0 + RP_RAW_TERM + REPL_TERM_LFLAG]
+    and r0, ~REPL_TERM_RAW_MASK
+    st4 [s0 + RP_RAW_TERM + REPL_TERM_LFLAG], r0
     set r0, 1
-    st1 [s0 + RP_RAW_TERM + 48], r0         ; VMIN
+    st1 [s0 + RP_RAW_TERM + REPL_TERM_VMIN], r0         ; VMIN
     st [s0 + RP_TTY], r0
     set r0, 0
-    st1 [s0 + RP_RAW_TERM + 49], r0         ; VTIME
+    st1 [s0 + RP_RAW_TERM + REPL_TERM_VTIME], r0         ; VTIME
     lea r0, repl_env_no_color
     call repl_getenv
     jne r0, 0, .done
@@ -71,6 +71,7 @@ repl_readline:
     jne r0, 0, .batch
     call repl_columns
     st [s4 + RP_COLS], r0
+    st [s4 + RP_ROWS], r1
     lea r0, repl_paste_enable
     call repl_puts
 .redraw:
@@ -79,6 +80,8 @@ repl_readline:
     mov r2, s2
     call repl_redraw
 .key:
+    call repl_poll_input
+    jle r0, 0, .resize
     call repl_read_byte
     jlt r0, 0, .eof
     jeq r0, 10, .newline
@@ -113,6 +116,17 @@ repl_readline:
     add s1, 1
     add s2, 1
     jmp .redraw
+.resize:
+    call repl_columns
+    ld r2, [s4 + RP_COLS]
+    jne r0, r2, .dimensions
+    ld r2, [s4 + RP_ROWS]
+    jeq r1, r2, .key
+.dimensions:
+    st [s4 + RP_COLS], r0
+    st [s4 + RP_ROWS], r1
+    call repl_panels_refresh
+    jmp .redraw
 .tab:
     ld r0, [s4 + RP_PASTE]
     jne r0, 0, .tab_space
@@ -146,11 +160,15 @@ repl_readline:
     jeq r0, '2', .paste_escape
     jeq r0, '5', .page_up
     jeq r0, '6', .page_down
+    jeq r0, '<', .mouse
     jmp .key
 .delete_escape:
     call repl_read_byte
     jne r0, '~', .key
     jmp .delete
+.mouse:
+    call repl_mouse_report
+    jmp .redraw
 .page_up:
     call repl_read_byte
     jne r0, '~', .key
@@ -161,7 +179,9 @@ repl_readline:
     jne r0, '~', .key
     set r0, 32
 .panel_scroll:
+    set r1, 0
     call repl_panels_scroll
+    call repl_panels_refresh
     jmp .redraw
 .paste_escape:
     call repl_read_byte
@@ -622,7 +642,9 @@ repl_paste_enable:
 repl_banner_title:
     emit 1, 10, "  FIAT", 0
 repl_banner_hint:
-    emit 1, "  /  arm64 native", 10, "  :tutorial to start  ", 0xc2,0xb7, "  :help for commands  ", 0xc2,0xb7, "  Tab to complete", 10, 10, 0
+    emit 1, "  /  "
+    repl.target.title
+    emit 1, " native", 10, "  :tutorial to start  ", 0xc2,0xb7, "  :help for commands  ", 0xc2,0xb7, "  Tab to complete", 10, 10, 0
 repl_color_reset:
     emit 1, 27,"[0m", 0
 repl_color_cyan:
@@ -706,8 +728,17 @@ repl_complete:
     lea r1, repl_cmd_panels
     set r2, 6
     call mem_eq
-    jeq r0, 0, .not_supported
+    jeq r0, 0, .target_arg
     lea s2, repl_panel_options
+    set r3, 0
+    jmp .select
+.target_arg:
+    mov r0, s2
+    lea r1, repl_cmd_target
+    set r2, 6
+    call mem_eq
+    jeq r0, 0, .not_supported
+    lea s2, repl_target_choices
     set r3, 0
     jmp .select
 .value:
@@ -718,7 +749,7 @@ repl_complete:
     lea r1, repl_cmd_rule
     set r2, 4
     call mem_eq
-    jeq r0, 0, .not_supported
+    jeq r0, 0, .qemu_arg
     set s2, REPL_COMPLETE_RULE
     jmp .dynamic_arg
 .field_arg:
@@ -738,6 +769,15 @@ repl_complete:
     jne r2, ',', .field_scan
     set s2, REPL_COMPLETE_FIELD
     jmp .seek_word
+.qemu_arg:
+    mov r0, s2
+    lea r1, repl_cmd_qemu
+    set r2, 4
+    call mem_eq
+    jeq r0, 0, .not_supported
+    lea s2, repl_target_choices
+    set r3, 0
+    jmp .select
 .dynamic_arg:
     pop r0
     mov r1, s0

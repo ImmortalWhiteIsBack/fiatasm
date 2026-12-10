@@ -1,0 +1,150 @@
+; repl-linux-x64.fi – Linux x86-64 syscall and signal-context adapter.
+;
+; Layer: native Linux AMD64 syscall ABI with portable state copies. Linux
+; gregs are rearranged to native instruction register order in the snapshot.
+; XSAVE's legacy register area supplies x87, SSE, and MXCSR. Callers
+; preserve s0..s4. Linux UAPI asm/sigcontext.h defines the signal frame.
+
+let REPL_NR_EXECVE = 59
+let REPL_NR_PIPE2 = 293
+let REPL_NR_DUP3 = 292
+let REPL_NR_RT_SIGACTION = 13
+let REPL_NR_RT_SIGRETURN = 15
+let REPL_NR_SIGALTSTACK = 131
+let REPL_NR_MPROTECT = 10
+let REPL_NR_IOCTL = 16
+let REPL_NR_WAIT4 = 61
+let REPL_NR_GETPID = 39
+let REPL_NR_KILL = 62
+let REPL_NR_SETITIMER = 38
+let REPL_NR_POLL = 271
+let REPL_SIGNAL_PC_BIAS = 1
+
+@says "Linux syscalls use r10 for arg4; the AMD64 C ABI puts it in rcx"
+rule repl.sys n
+    mov r10, rcx
+    set rax, n
+    syscall
+    mov r0, rax
+    ret
+end
+
+; repl_fork() -> r0 child PID (zero in child), or negative errno.
+repl_fork:
+    repl.sys 57
+
+; repl_map(bytes=r0, prot=r1, flags=r2) -> r0 address or negative errno.
+repl_map:
+    mov r3, r2
+    or r3, 0x20
+    mov r2, r1
+    mov r1, r0
+    set r0, 0
+    set r4, -1
+    set r5, 0
+    repl.sys 9
+
+; repl_thread_save(ucontext=r0, snapshot=r1) – copy the kernel register state.
+repl_thread_save:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    add s0, 40
+    mov s1, r1
+    lea r2, repl_linux_x64_gregs
+    mov r3, s1
+    set r4, 16
+.loop:
+    ld1 r0, [r2 + 0]
+    shl r0, 3
+    add r0, s0
+    ld r0, [r0 + 0]
+    st [r3 + 0], r0
+    add r3, 8
+    add r2, 1
+    sub r4, 1
+    jne r4, 0, .loop
+    ld r0, [s0 + 15*8]
+    st [s1 + REPL_SP], r0
+    ld r0, [s0 + 16*8]
+    st [s1 + REPL_PC], r0
+    ld r0, [s0 + 17*8]
+    st [s1 + REPL_PSTATE], r0
+    ld r1, [s0 + 23*8]
+    jeq r1, 0, .done
+    mov r0, s1
+    add r0, 272
+    set r2, 416
+    call mem_copy
+.done:
+    pop s1
+    pop s0
+    return
+
+; repl_thread_restore(ucontext=r0, snapshot=r1, entry=r2).
+repl_thread_restore:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    add s0, 40
+    mov s1, r1
+    st [s0 + 16*8], r2
+    lea r2, repl_linux_x64_gregs
+    mov r3, s1
+    set r4, 16
+.loop:
+    ld1 r0, [r2 + 0]
+    shl r0, 3
+    add r0, s0
+    ld r1, [r3 + 0]
+    st [r0 + 0], r1
+    add r3, 8
+    add r2, 1
+    sub r4, 1
+    jne r4, 0, .loop
+    ld r0, [s1 + REPL_SP]
+    st [s0 + 15*8], r0
+    ld r0, [s0 + 17*8]
+    and r0, ~0xcd5                         ; retain kernel flags, restore DF and ALU flags
+    ld r1, [s1 + REPL_PSTATE]
+    and r1, 0xcd5
+    or r0, r1
+    st [s0 + 17*8], r0
+
+    ld r0, [s0 + 23*8]
+    jeq r0, 0, .done
+    ld r1, [s1 + REPL_PC]
+    jeq r1, 0, .fresh
+    mov r1, s1
+    add r1, 272
+    set r2, 416
+    call mem_copy
+    jmp .done
+.fresh:
+    ; Initialize the legacy FP state. Retain the kernel's XSAVE metadata.
+    push r0
+    set r1, 416
+    call mem_zero
+    pop r0
+    set r1, 0x37f
+    st4 [r0 + 0], r1
+    set r1, 0x1f80
+    st4 [r0 + 24], r1
+.done:
+    pop s1
+    pop s0
+    return
+
+; repl_thread_pc(ucontext=r0) -> r0 interrupted PC.
+repl_thread_pc:
+    ld r0, [r0 + 40 + 16*8]
+    c.ret0
+
+repl_linux_x64_gregs:
+    emit 1, 13, 14, 12, 11, 15, 10, 9, 8, 0, 1, 2, 3, 4, 5, 6, 7
+
+@from "Intel SDM Vol. 2, INT n/INTO/INT3/INT1"
+repl_trap_word:
+    emit 1, 0xcc

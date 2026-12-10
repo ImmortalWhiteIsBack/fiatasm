@@ -1,0 +1,21 @@
+; fiat-repl-linux-x64.fi – Native REPL executable for Linux x86-64.
+;
+; Layer: static ELF, portable Lira core and terminal frontend, Linux runtime.
+; The kernel supplies the initial stack. Session state follows the core ctx
+; in zeroed ELF storage. Live user code and data use separate permissions.
+
+ghost repl_build[0] = 1
+include "../lib/lira-x64.fi"
+include "../lib/std.fi"
+include "../lib/elf.fi"
+include "repl-state.fi"
+include "../lib/linux.fi"
+include "repl-linux-x64.fi"
+include "repl-linux.fi"
+include "repl-host.fi"
+
+align 4096
+image_end:
+let repl_state = image_end + 8192
+org image_end + 24576
+bss_end:

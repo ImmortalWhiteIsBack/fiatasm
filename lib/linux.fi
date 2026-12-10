@@ -42,7 +42,11 @@ start:
     lea r0, dev.mem
     st [ctx + 8*DEV_MEM], r0
 
-    call main
+    if known(repl_build[0])
+        call repl_main
+    else
+        call main
+    end
     set r0, 0
     dev DEV_EXIT
 

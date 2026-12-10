@@ -4,9 +4,13 @@
 ; the region below the panel rows scrolls. The panels read the session's
 ; committed state. :x selects the memory view. All functions preserve s0..s4.
 
-let REPL_PANEL_COLS = 96
-let REPL_PANEL_ROWS = 18
-let REPL_PANEL_RIGHT = 51
+let REPL_PANEL_COLS = 68
+let REPL_PANEL_ROWS = 13
+let REPL_PANE_MIN_LEFT = 27
+let REPL_PANE_MIN_RIGHT = 39
+let REPL_PANE_MIN_HEIGHT = 7
+let REPL_PANE_DEFAULT_HEIGHT = 9
+let REPL_PANE_MAX_BYTES = 64
 
 ; repl_panels_command(option=r0) – set auto/on/off, or toggle with no argument.
 repl_panels_command:
@@ -62,15 +66,31 @@ repl_panels_command:
     pop s0
     return
 
-; repl_panels_scroll(delta=r0) – move the live memory view by one panel.
+; repl_panels_scroll(direction=r0, by_row=r1) – scroll the focused pane.
 repl_panels_scroll:
     begin
     push s0
     push s1
+    push s2
     mov s0, r0
+    mov s2, r1
     lea s1, repl_state
     ld r0, [s1 + RP_PANEL_ON]
     jeq r0, 0, .done
+    ld r0, [s1 + RP_PANEL_FOCUS]
+    jne r0, 0, .registers
+    ld r2, [s1 + RP_PANEL_STRIDE]
+    jne s2, 0, .direction
+    ld r3, [s1 + RP_PANEL_DRAW_HEIGHT]
+    sub r3, 4
+    mul r2, r3
+.direction:
+    jge s0, 0, .delta
+    set r3, 0
+    sub r3, r2
+    mov r2, r3
+.delta:
+    mov s0, r2
     ld r0, [s1 + RP_PANEL_WATCH]
     jne r0, 0, .move
     call repl_default_address
@@ -80,13 +100,37 @@ repl_panels_scroll:
     call repl_readable
     jeq r0, 0, .done
     st [s1 + RP_PANEL_WATCH], s0
-    call repl_panels_refresh
+    jmp .done
+.registers:
+    set r2, 1
+    ld r0, [s1 + RP_PANEL_DRAW_SPLIT]
+    jb r0, 51, .register_unit
+    set r2, 2
+.register_unit:
+    jne s2, 0, .register_delta
+    ld r3, [s1 + RP_PANEL_DRAW_HEIGHT]
+    sub r3, 3
+    mul r2, r3
+.register_delta:
+    ld r0, [s1 + RP_PANEL_REG_FIRST]
+    jlt s0, 0, .back
+    add r0, r2
+    jb r0, REPL_REG_COUNT + 3, .register
+    set r0, REPL_REG_COUNT + 2
+    jmp .register
+.back:
+    sub r0, r2
+    jge r0, 0, .register
+    set r0, 0
+.register:
+    st [s1 + RP_PANEL_REG_FIRST], r0
 .done:
+    pop s2
     pop s1
     pop s0
     return
 
-; repl_panels_refresh() – redraw the committed state if the layout fits.
+; repl_panels_refresh() – update the terminal layout and both committed views.
 repl_panels_refresh:
     begin
     push s0
@@ -102,25 +146,11 @@ repl_panels_refresh:
     call repl_columns
     jb r0, REPL_PANEL_COLS, .hide
     jb r1, REPL_PANEL_ROWS, .hide
-    ld r0, [s0 + RP_PANEL_ON]
-    jne r0, 0, .draw
-    set r0, 1
-    st [s0 + RP_PANEL_ON], r0
-    lea r0, repl_panels_setup
-    call repl_puts
-.draw:
+    call repl_panel_geometry
     lea r0, repl_panels_save
     call repl_puts
-    set s1, 1
-.clear:
-    mov r0, s1
-    set r1, 1
-    call repl_cup
-    lea r0, repl_panels_clear_row
-    call repl_puts
-    add s1, 1
-    jle s1, 7, .clear
-
+    ld r0, [s0 + RP_PANEL_DRAW_HEIGHT]
+    call repl_panel_clear
     set r0, 1
     set r1, 1
     call repl_cup
@@ -128,87 +158,124 @@ repl_panels_refresh:
     call repl_accent
     lea r0, repl_panels_header
     call repl_puts
+    ld r0, [s0 + RP_TARGET]
+    call repl_target_name
+    call repl_puts
+    ld r0, [s0 + RP_TARGET]
+    jeq r0, REPL_NATIVE_TARGET, .header_native
+    lea r0, repl_panels_foreign_header
+    call repl_puts
+    jmp .header_end
+.header_native:
+    ld r0, [s0 + RP_GUEST]
+    jeq r0, 0, .header_host
+    lea r0, repl_panels_guest_header
+    call repl_puts
+    jmp .header_end
+.header_host:
+    lea r0, repl_panels_native_header
+    call repl_puts
+.header_end:
+    lea r0, repl_color_reset
+    call repl_accent
+
+    set r0, 2
+    set r1, 1
+    call repl_panel_frame
+    ld r0, [s0 + RP_PANEL_DRAW_HEIGHT]
+    set r1, 0
+    call repl_panel_frame
+
+    set r0, 2
+    set r1, 3
+    call repl_cup
+    set r0, 1
+    call repl_panel_color
+    lea r0, repl_panels_regs
+    ld r1, [s0 + RP_TARGET]
+    jeq r1, REPL_NATIVE_TARGET, .regs_label
+    lea r0, repl_panels_no_regs
+.regs_label:
+    call repl_puts
+    set r0, 2
+    ld r1, [s0 + RP_PANEL_DRAW_SPLIT]
+    add r1, 2
+    call repl_cup
+    set r0, 0
+    call repl_panel_color
+    lea r0, repl_panels_memory
+    call repl_puts
     lea r0, repl_color_reset
     call repl_accent
 
     ld s3, [s0 + RP_PANEL_WATCH]
     mov r0, s3
     call repl_readable
-    jne r0, 0, .memory_ready
+    jne r0, 0, .memory
     call repl_default_address
     mov s3, r0
     call repl_readable
-.memory_ready:
-    mov s4, r0                             ; bytes readable at s3
-    set r0, 2
-    set r1, 1
-    call repl_cup
-    lea r0, repl_color_cyan
-    call repl_accent
-    lea r0, repl_panels_regs
-    call repl_puts
-    lea r0, repl_color_reset
-    call repl_accent
-    set r0, 2
-    set r1, REPL_PANEL_RIGHT
-    call repl_cup
-    lea r0, repl_color_cyan
-    call repl_accent
-    lea r0, repl_panels_memory
-    call repl_puts
-    lea r0, repl_color_reset
-    call repl_accent
-    mov r0, s3
-    call repl_hex
-
+.memory:
+    mov s4, r0
+    ld s2, [s0 + RP_PANEL_REG_FIRST]
     set s1, 3
-    set s2, 0
 .row:
     mov r0, s1
-    set r1, 1
+    call repl_panel_edges
+    ld r0, [s0 + RP_TARGET]
+    jne r0, REPL_NATIVE_TARGET, .memory_row
+    mov r0, s1
+    set r1, 3
+    call repl_cup
+    jae s2, REPL_REG_COUNT + 3, .memory_row
+    mov r0, s2
+    call repl_panel_reg
+    add s2, 1
+    ld r0, [s0 + RP_PANEL_DRAW_SPLIT]
+    jb r0, 51, .memory_row
+    jae s2, REPL_REG_COUNT + 3, .memory_row
+    mov r0, s1
+    set r1, 27
     call repl_cup
     mov r0, s2
     call repl_panel_reg
+    add s2, 1
+.memory_row:
+    mov r0, s1
+    ld r1, [s0 + RP_PANEL_DRAW_SPLIT]
+    add r1, 2
+    call repl_cup
+    jne s1, 3, .bytes
+    jne s3, 0, .address
+    lea r0, repl_panels_no_bytes
+    call repl_puts
+    jmp .next
+.address:
+    mov r0, s3
+    call repl_hex
     lea r0, repl_reg_sep
     call repl_puts
-    mov r0, s2
-    add r0, 1
-    call repl_panel_reg
-    mov r0, s1
-    set r1, REPL_PANEL_RIGHT
-    call repl_cup
-    mov r0, s3
-    mov r1, s4
-    jb s4, 8, .bytes
-    set r1, 8
+    ld r0, [s0 + RP_PANEL_STRIDE]
+    call repl_decimal
+    lea r0, repl_panels_byte_width
+    call repl_puts
+    jmp .next
 .bytes:
+    jeq s4, 0, .next
+    mov r0, s3
+    ld r1, [s0 + RP_PANEL_STRIDE]
+    jae s4, r1, .show_bytes
+    mov r1, s4
+.show_bytes:
     push r1
     call repl_panel_bytes
     pop r1
     add s3, r1
     sub s4, r1
-    add s2, 2
+.next:
     add s1, 1
-    jb s1, 7, .row
-
-    set r0, 7
-    set r1, 1
-    call repl_cup
-    set r0, 31
-    call repl_panel_reg
-    lea r0, repl_reg_sep
-    call repl_puts
-    set r0, 32
-    call repl_panel_reg
-    set r0, 7
-    set r1, REPL_PANEL_RIGHT
-    call repl_cup
-    lea r0, repl_color_muted
-    call repl_accent
-    lea r0, repl_panels_hint
-    call repl_puts
-    lea r0, repl_color_reset
-    call repl_accent
+    ld r0, [s0 + RP_PANEL_DRAW_HEIGHT]
+    jb s1, r0, .row
     lea r0, repl_panels_restore
     call repl_puts
     jmp .done
@@ -222,29 +289,241 @@ repl_panels_refresh:
     pop s0
     return
 
-; repl_panels_close() – restore normal scrolling and remove the panel rows.
-repl_panels_close:
+; repl_panel_geometry(cols=r0, rows=r1) – clamp layout to the available screen.
+repl_panel_geometry:
     begin
     push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    lea s0, repl_state
+    mov s1, r0
+    mov s2, r1
+    ld s3, [s0 + RP_PANEL_SPLIT]
+    jne s3, 0, .clamp_split
+    mov s3, s1
+    shr s3, 1
+.clamp_split:
+    jae s3, REPL_PANE_MIN_LEFT, .max_split
+    set s3, REPL_PANE_MIN_LEFT
+.max_split:
+    mov r0, s1
+    sub r0, REPL_PANE_MIN_RIGHT
+    jle s3, r0, .height
+    mov s3, r0
+.height:
+    ld s4, [s0 + RP_PANEL_HEIGHT]
+    jne s4, 0, .clamp_height
+    set s4, REPL_PANE_DEFAULT_HEIGHT
+.clamp_height:
+    jae s4, REPL_PANE_MIN_HEIGHT, .max_height
+    set s4, REPL_PANE_MIN_HEIGHT
+.max_height:
+    mov r0, s2
+    sub r0, 5
+    jb r0, 24, .fit_height
+    set r0, 24
+.fit_height:
+    jle s4, r0, .store
+    mov s4, r0
+.store:
+    st [s0 + RP_PANEL_DRAW_SPLIT], s3
+    mov r0, s1
+    sub r0, s3
+    sub r0, 7                              ; borders, margins and ASCII delimiters
+    shr r0, 2                              ; each byte takes 3 hex columns and 1 ASCII
+    and r0, -4
+    jle r0, REPL_PANE_MAX_BYTES, .stride
+    set r0, REPL_PANE_MAX_BYTES
+.stride:
+    st [s0 + RP_PANEL_STRIDE], r0
+    ld r0, [s0 + RP_PANEL_ON]
+    jne r0, 0, .resize
+    set r0, 1
+    st [s0 + RP_PANEL_ON], r0
+    lea r0, repl_panels_setup
+    call repl_puts
+    jmp .apply
+.resize:
+    ld r0, [s0 + RP_PANEL_DRAW_ROWS]
+    jne r0, s2, .redraw
+    ld r0, [s0 + RP_PANEL_DRAW_COLS]
+    jne r0, s1, .redraw
+    ld r0, [s0 + RP_PANEL_DRAW_HEIGHT]
+    jeq r0, s4, .done
+.redraw:
+    ld r0, [s0 + RP_PANEL_DRAW_HEIGHT]
+    call repl_panel_clear
+.apply:
+    st [s0 + RP_PANEL_DRAW_COLS], s1
+    st [s0 + RP_PANEL_DRAW_ROWS], s2
+    st [s0 + RP_PANEL_DRAW_HEIGHT], s4
+    mov r0, s4
+    add r0, 1
+    call repl_scroll_top
+    mov r0, s2
+    set r1, 1
+    call repl_cup
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_panels_close() – restore scrolling, mouse handling and the cursor.
+repl_panels_close:
+    begin
     lea r0, repl_state
     ld r1, [r0 + RP_PANEL_ON]
     jeq r1, 0, .done
     set r1, 0
     st [r0 + RP_PANEL_ON], r1
+    st [r0 + RP_PANEL_DRAG], r1
     lea r0, repl_panels_reset_scroll
     call repl_puts
-    set s0, 1
-.clear:
-    mov r0, s0
+    lea r0, repl_state
+    ld r0, [r0 + RP_PANEL_DRAW_HEIGHT]
+    call repl_panel_clear
+    lea r0, repl_panels_restore
+    call repl_puts
+.done:
+    return
+
+; repl_panel_clear(rows=r0) – erase the rows occupied by the dashboard.
+repl_panel_clear:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    set s1, 1
+.loop:
+    jgt s1, s0, .done
+    mov r0, s1
     set r1, 1
     call repl_cup
     lea r0, repl_panels_clear_row
     call repl_puts
-    add s0, 1
-    jle s0, 7, .clear
-    lea r0, repl_panels_restore
-    call repl_puts
+    add s1, 1
+    jmp .loop
 .done:
+    pop s1
+    pop s0
+    return
+
+; repl_panel_color(pane=r0) – focused pane uses the accent color.
+repl_panel_color:
+    begin
+    lea r1, repl_state
+    ld r1, [r1 + RP_PANEL_FOCUS]
+    jeq r0, r1, .focused
+    lea r0, repl_color_muted
+    jmp .color
+.focused:
+    lea r0, repl_color_cyan
+.color:
+    call repl_accent
+    return
+
+; repl_panel_frame(row=r0, top=r1) – Unicode top or bottom frame.
+repl_panel_frame:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r1
+    lea r2, repl_state
+    ld s1, [r2 + RP_PANEL_DRAW_SPLIT]
+    ld s2, [r2 + RP_PANEL_DRAW_COLS]
+    set r1, 1
+    call repl_cup
+    set r0, 1
+    call repl_panel_color
+    lea r0, repl_frame_top_left
+    jne s0, 0, .left
+    lea r0, repl_frame_bottom_left
+.left:
+    call repl_puts
+    mov r0, s1
+    sub r0, 2
+    call repl_panel_repeat
+    lea r0, repl_frame_top_joint
+    jne s0, 0, .joint
+    lea r0, repl_frame_bottom_joint
+.joint:
+    call repl_puts
+    set r0, 0
+    call repl_panel_color
+    mov r0, s2
+    sub r0, s1
+    sub r0, 2                              ; leave the terminal's last cell empty
+    call repl_panel_repeat
+    lea r0, repl_frame_top_right
+    jne s0, 0, .right
+    lea r0, repl_frame_bottom_right
+.right:
+    call repl_puts
+    lea r0, repl_color_reset
+    call repl_accent
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_panel_repeat(count=r0) – write a horizontal frame in one output call.
+repl_panel_repeat:
+    begin
+    mov r2, r0
+    mul r2, 3
+    lea r1, repl_state + RP_PANE_FILL
+    mov r3, r1
+    set r4, 0xe2
+    set r5, 0x94
+    set r6, 0x80
+.loop:
+    jeq r0, 0, .write
+    st1 [r3 + 0], r4
+    st1 [r3 + 1], r5
+    st1 [r3 + 2], r6
+    add r3, 3
+    sub r0, 1
+    jmp .loop
+.write:
+    set r0, 1
+    dev DEV_WRITE
+    return
+
+; repl_panel_edges(row=r0) – draw the three vertical edges of a pane row.
+repl_panel_edges:
+    begin
+    push s0
+    mov s0, r0
+    set r0, 1
+    call repl_panel_color
+    mov r0, s0
+    set r1, 1
+    call repl_cup
+    lea r0, repl_frame_vertical
+    call repl_puts
+    mov r0, s0
+    lea r1, repl_state
+    ld r1, [r1 + RP_PANEL_DRAW_SPLIT]
+    call repl_cup
+    lea r0, repl_frame_vertical
+    call repl_puts
+    set r0, 0
+    call repl_panel_color
+    mov r0, s0
+    lea r1, repl_state
+    ld r1, [r1 + RP_PANEL_DRAW_COLS]
+    sub r1, 1
+    call repl_cup
+    lea r0, repl_frame_vertical
+    call repl_puts
+    lea r0, repl_color_reset
+    call repl_accent
     pop s0
     return
 
@@ -260,14 +539,25 @@ repl_panel_reg:
     lea r0, repl_reg_sep
     call repl_puts
     lea r0, repl_state + RP_REGS
-    shl s0, 3
-    add r0, s0
+    mov r1, s0
+    jb r1, REPL_REG_COUNT, .ordinary
+    add r0, REPL_SP
+    sub r1, REPL_REG_COUNT
+.ordinary:
+    shl r1, 3
+    add r0, r1
     ld r0, [r0 + 0]
+    if REPL_NATIVE_TARGET == 0
+        jne s0, REPL_REG_COUNT + 2, .value
+        shr r0, 28
+        and r0, 15
+    end
+.value:
     call repl_hex
     pop s0
     return
 
-; repl_panel_bytes(addr=r0, count=r1) – one row of up to eight hex/ASCII bytes.
+; repl_panel_bytes(addr=r0, count=r1) – one row of hex and ASCII bytes.
 repl_panel_bytes:
     begin
     push s0
@@ -277,7 +567,7 @@ repl_panel_bytes:
     mov s0, r0
     mov s1, r1
     set s2, 0
-    lea s3, repl_state + RP_MATCHES        ; editor candidate scratch is idle
+    lea s3, repl_state + RP_PANE_FILL
 .loop:
     jae s2, s1, .write
     mov r0, s0
@@ -299,7 +589,7 @@ repl_panel_bytes:
 .ascii:
     mov r1, s2
     add r1, s3
-    st1 [r1 + 25], r0
+    st1 [r1 + REPL_PANE_MAX_BYTES*3], r0
     add s2, 1
     jmp .loop
 .write:
@@ -312,7 +602,7 @@ repl_panel_bytes:
     call repl_puts
     mov r2, s1
     mov r1, s3
-    add r1, 25
+    add r1, REPL_PANE_MAX_BYTES*3
     set r0, 1
     dev DEV_WRITE
     lea r0, repl_panels_bar
@@ -323,32 +613,69 @@ repl_panel_bytes:
     pop s0
     return
 
-; repl_cup(row=r0, column=r1) – move the cursor to a fixed screen position.
+; repl_cup(row=r0, column=r1) – move the cursor to an absolute position.
 repl_cup:
     begin
-    mov r2, ctx
-    add r2, 160
-    set r3, 27
-    st1 [r2 + 0], r3
-    set r3, '['
-    st1 [r2 + 1], r3
-    add r0, '0'
-    st1 [r2 + 2], r0
-    set r3, ';'
-    st1 [r2 + 3], r3
-    set r3, 10
-    mov r4, r1
-    rem r4, r3
-    div r1, r3
-    add r1, '0'
+    push s0
+    mov s0, r1
+    mov r1, ctx
+    add r1, 162
+    call repl_csi_digits
+    mov r0, s0
+    mov r1, ctx
+    add r1, 166
+    call repl_csi_digits
+    set r0, ';'
+    st1 [ctx + 165], r0
+    set r0, 'H'
+    st1 [ctx + 169], r0
+    set r0, 10
+    call repl_csi_write
+    pop s0
+    return
+
+; repl_scroll_top(row=r0) – set the first row of the scrolling area.
+repl_scroll_top:
+    begin
+    mov r1, ctx
+    add r1, 162
+    call repl_csi_digits
+    set r0, ';'
+    st1 [ctx + 165], r0
+    set r0, 'r'
+    st1 [ctx + 166], r0
+    set r0, 7
+    call repl_csi_write
+    return
+
+; repl_csi_digits(n=r0, dst=r1) – write three decimal coordinate digits.
+repl_csi_digits:
+    begin
+    set r2, 10
+    add r1, 3
+    set r3, 3
+.loop:
+    mov r4, r0
+    rem r4, r2
+    div r0, r2
     add r4, '0'
-    st1 [r2 + 4], r1
-    st1 [r2 + 5], r4
-    set r3, 'H'
-    st1 [r2 + 6], r3
+    sub r1, 1
+    st1 [r1 + 0], r4
+    sub r3, 1
+    jne r3, 0, .loop
+    return
+
+; repl_csi_write(length=r0) – write a CSI from caller scratch.
+repl_csi_write:
+    begin
+    mov r2, r0
+    mov r1, ctx
+    add r1, 160
+    set r0, 27
+    st1 [r1 + 0], r0
+    set r0, '['
+    st1 [r1 + 1], r0
     set r0, 1
-    mov r1, r2
-    set r2, 7
     dev DEV_WRITE
     return
 
@@ -361,7 +688,7 @@ repl_panel_options:
 repl_panels_usage:
     emit 1, "Use :panels on, :panels off, or :panels auto.", 10, 0
 repl_panels_narrow:
-    emit 1, "Panels need a terminal at least 96 columns by 18 rows. :regs and :x work at any size.", 10, 0
+    emit 1, "Panels need a terminal at least 68 columns by 13 rows. :regs and :x work at any size.", 10, 0
 repl_panels_auto:
     emit 1, "auto", 0
 repl_panels_on:
@@ -369,23 +696,180 @@ repl_panels_on:
 repl_panels_off:
     emit 1, "off", 0
 repl_panels_header:
-    emit 1, "FIAT  /  arm64 native     :tutorial  :help  Tab completes  Ctrl-T panels", 0
+    emit 1, "FIAT  /  ", 0
+repl_panels_native_header:
+    emit 1, " native    Tab completes    Ctrl-T panes    :help", 0
+repl_panels_foreign_header:
+    emit 1, " assemble only    Tab completes    Ctrl-T panes", 0
+repl_panels_guest_header:
+    emit 1, " QEMU guest    Tab completes    Ctrl-T panes", 0
 repl_panels_regs:
-    emit 1, "REGISTERS", 0
+    emit 1, " REGISTERS ", 0
+repl_panels_no_regs:
+    emit 1, " ASSEMBLE ONLY ", 0
 repl_panels_memory:
-    emit 1, "MEMORY   ", 0
-repl_panels_hint:
-    emit 1, ":x ADDRESS or PgUp/PgDn to move", 0
+    emit 1, " MEMORY ", 0
+repl_panels_no_bytes:
+    emit 1, "No assembled bytes yet", 0
+repl_panels_byte_width:
+    emit 1, " B/row", 0
 repl_panels_bar:
     emit 1, "|", 0
 repl_panels_setup:
-    emit 1, 27, "[2J", 27, "[8;r", 27, "[8;1H", 0
+    emit 1, 27, "[2J", 27, "[?1002h", 27, "[?1006h", 0
 repl_panels_save:
     emit 1, 27, "7", 0
 repl_panels_restore:
     emit 1, 27, "8", 0
 repl_panels_reset_scroll:
-    emit 1, 27, "7",27,"[r", 0
+    emit 1, 27, "7", 27, "[r", 27, "[?1002l", 27, "[?1006l", 0
 repl_panels_clear_row:
     emit 1, 27, "[2K", 0
+repl_frame_top_left:
+    emit 1, 0xe2,0x95,0xad, 0
+repl_frame_top_joint:
+    emit 1, 0xe2,0x94,0xac, 0
+repl_frame_top_right:
+    emit 1, 0xe2,0x95,0xae, 0
+repl_frame_bottom_left:
+    emit 1, 0xe2,0x95,0xb0, 0
+repl_frame_bottom_joint:
+    emit 1, 0xe2,0x94,0xb4, 0
+repl_frame_bottom_right:
+    emit 1, 0xe2,0x95,0xaf, 0
+repl_frame_vertical:
+    emit 1, 0xe2,0x94,0x82, 0
 align 4
+
+; repl_mouse_report() – read and dispatch the fields after CSI <.
+repl_mouse_report:
+    begin
+    push s0
+    push s1
+    push s2
+    call repl_mouse_number
+    jlt r0, 0, .done
+    jne r1, ';', .done
+    mov s0, r0
+    call repl_mouse_number
+    jlt r0, 0, .done
+    jne r1, ';', .done
+    mov s1, r0
+    call repl_mouse_number
+    jlt r0, 0, .done
+    mov s2, r0
+    mov r3, r1
+    mov r0, s0
+    mov r1, s1
+    mov r2, s2
+    call repl_panel_mouse
+.done:
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_mouse_number() -> r0 field value and r1 delimiter, or r0 = -1.
+repl_mouse_number:
+    begin
+    push s0
+    push s1
+    set s0, 0
+    set s1, 0
+.read:
+    call repl_read_byte
+    jb r0, '0', .stop
+    jae r0, '9' + 1, .stop
+    jae s0, 1000, .bad
+    mul s0, 10
+    sub r0, '0'
+    add s0, r0
+    add s1, 1
+    jmp .read
+.stop:
+    jeq s1, 0, .bad
+    mov r1, r0
+    mov r0, s0
+    jmp .done
+.bad:
+    set r0, -1
+.done:
+    pop s1
+    pop s0
+    return
+
+; repl_panel_mouse(button=r0, col=r1, row=r2, terminator=r3).
+; Left clicks focus. Drag the shared border or the bottom border to resize.
+; Wheel events scroll the pane under the pointer.
+repl_panel_mouse:
+    begin
+    push s0
+    lea s0, repl_state
+    ld r4, [s0 + RP_PANEL_ON]
+    jeq r4, 0, .done
+    jeq r3, 'm', .release
+    jne r3, 'M', .done
+    and r0, 0x63                           ; button, motion and wheel bits
+    jeq r0, 32, .drag
+    jb r2, 2, .done
+    ld r4, [s0 + RP_PANEL_DRAW_HEIGHT]
+    jgt r2, r4, .done
+    ld r5, [s0 + RP_PANEL_DRAW_SPLIT]
+    jeq r0, 0, .click
+    jeq r0, 64, .wheel
+    jne r0, 65, .done
+.wheel:
+    set r2, 0
+    jae r1, r5, .scroll
+    set r2, 1
+.scroll:
+    st [s0 + RP_PANEL_FOCUS], r2
+    jeq r0, 64, .up
+    set r0, 32
+    jmp .move
+.up:
+    set r0, -32
+.move:
+    set r1, 1
+    call repl_panels_scroll
+    jmp .paint
+
+.click:
+    jeq r2, r4, .height_drag
+    mov r2, r5
+    sub r2, 1
+    jb r1, r2, .left
+    add r5, 1
+    jle r1, r5, .width_drag
+    set r0, 0
+    jmp .focus
+.left:
+    set r0, 1
+.focus:
+    st [s0 + RP_PANEL_FOCUS], r0
+    jmp .paint
+.width_drag:
+    set r0, 1
+    st [s0 + RP_PANEL_DRAG], r0
+    jmp .done
+.height_drag:
+    set r0, 2
+    st [s0 + RP_PANEL_DRAG], r0
+    jmp .done
+.drag:
+    ld r0, [s0 + RP_PANEL_DRAG]
+    jeq r0, 1, .width
+    jne r0, 2, .done
+    st [s0 + RP_PANEL_HEIGHT], r2
+    jmp .paint
+.width:
+    st [s0 + RP_PANEL_SPLIT], r1
+.paint:
+    call repl_panels_refresh
+    jmp .done
+.release:
+    set r0, 0
+    st [s0 + RP_PANEL_DRAG], r0
+.done:
+    pop s0
+    return

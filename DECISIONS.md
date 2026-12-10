@@ -2,6 +2,9 @@
 
 Newest first. Date, what, why, what would change it.
 
+- 2026-12-10. Run a static Fiat REPL inside QEMU user mode for foreign execution (`#46`). The guest owns its source, address space, and register snapshots, so the host can use the same terminal without translating guest addresses or duplicating the debugger. A private QEMU GDB socket probe read the RV64 guest's registers and ELF header. Revisit that transport if the host needs to attach to an existing guest or share its memory panes.
+- 2026-12-10. Reserve a terminal scroll region below the bordered REPL panes (`#50`). SGR mouse events select, scroll, and resize panes. Poll terminal dimensions while editing so the command cursor survives resizing. Revisit a full-screen transcript only if the scroll region becomes limiting.
+
 - 2026-12-10. Build the native REPL as a Fiat assembly host over the self-hosted core. Child processes settle prospective cells and run native code. The parent commits code only after a byte-prefix check, and commits register and writable-memory changes only at the expected stop trap. The Darwin adapter uses signal contexts so the REPL can restore flags and SIMD state without reserving a user register. Revisit the execution adapter for additional hosts and guest ISAs (`#46`).
 
 - 2026-12-10. Add source-level `with "path"` overlay directive (`SPEC.md` §§3, 12). Lets a `.fi` file apply tuning/peephole overlays directly without requiring CLI `--with`; CLI `--with` still outranks source `with`, which outranks all normal program rules (including ones defined later). Reuses the existing overlay loader (`SYM_OVER`/`RULE_OVER`).

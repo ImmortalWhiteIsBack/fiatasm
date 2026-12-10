@@ -24,6 +24,8 @@ repl_alias:
     sub r2, 1
     jmp .scan
 .stack:
+    ld r0, [r1 + RP_TARGET]
+    jne r0, REPL_NATIVE_TARGET, .absent
     ld r3, [r1 + RP_STACK]
     ld r0, [r1 + RP_REGS + REPL_SP]
     mov r1, r0
@@ -91,6 +93,8 @@ repl_readable:
     sub r4, r3
     ld r3, [r2 + RP_LENGTH]
     jb r4, r3, .valid
+    ld r3, [r2 + RP_TARGET]
+    jne r3, REPL_NATIVE_TARGET, .invalid
     ld r3, [r2 + RP_STACK]
     mov r4, r0
     sub r4, r3
@@ -138,17 +142,23 @@ repl_maps:
     jmp .row
 .code:
     lea r2, repl_map_code_label
+    ld r0, [s0 + RP_TARGET]
+    jeq r0, REPL_NATIVE_TARGET, .row
+    lea r2, repl_map_readonly_label
 .row:
     mov r0, s4
     mov r1, s1
     call repl_map_row
     jmp .next
 .stack:
+    ld r0, [s0 + RP_TARGET]
+    jne r0, REPL_NATIVE_TARGET, .done
     ld r0, [s0 + RP_STACK]
     set r1, REPL_STACK
     add r1, r0
     lea r2, repl_map_stack_label
     call repl_map_row
+.done:
     pop s4
     pop s3
     pop s2
@@ -195,6 +205,8 @@ repl_map_separator:
     emit 1, " .. ", 0
 repl_map_code_label:
     emit 1, "  r-x  code   @code", 10, 0
+repl_map_readonly_label:
+    emit 1, "  r--  code   @code", 10, 0
 repl_map_data_label:
     emit 1, "  rw-  data   @data", 10, 0
 repl_map_stack_label:

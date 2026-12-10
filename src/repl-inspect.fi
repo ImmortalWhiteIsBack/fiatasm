@@ -41,9 +41,14 @@ repl_query:
     jne s2, 0, .tokens
     jne s0, REPL_MEMORY, .bad_expr
     call repl_default_address
+    jeq r0, 0, .no_image
     set r1, 64
     call repl_dump
     jmp .done
+.no_image:
+    lea r0, repl_msg_no_image
+    call repl_puts
+    jmp .ok
 .tokens:
     ; Resolve debugger tokens before passing the expression to Fiat.
     mov r0, s1
@@ -241,6 +246,9 @@ repl_debug_tokens:
     add r1, r0
     jmp .value
 .register:
+    lea r0, repl_state
+    ld r0, [r0 + RP_TARGET]
+    jne r0, REPL_NATIVE_TARGET, .no_regs
     jle s2, 1, .bad
     ld r0, [s0 + TOK_SIZE + TOK_K]
     jne r0, TOK_ID_K, .bad
@@ -251,8 +259,10 @@ repl_debug_tokens:
     add r1, r0
     ld r1, [r1 + 0]
     jne r0, REPL_PSTATE, .value
-    shr r1, 28
-    and r1, 15
+    if REPL_NATIVE_TARGET == 0
+        shr r1, 28
+        and r1, 15
+    end
 .value:
     st [s1 + TOK_V], r1
     set r0, TOK_NUM_K
@@ -279,6 +289,11 @@ repl_debug_tokens:
     lea r0, repl_msg_alias
     call write_cstr_err
     call repl_maps
+    set s3, -2
+    jmp .end
+.no_regs:
+    lea r0, repl_target_no_regs
+    call write_cstr_err
     set s3, -2
 .end:
     mov r0, s3
@@ -307,6 +322,10 @@ repl_reg_offset:
     mov r0, s1
     call cstr_eq
     jne r0, 0, .nzcv
+    lea r1, repl_reg_flags_alias
+    mov r0, s1
+    call cstr_eq
+    jne r0, 0, .nzcv
     ld r0, [s0 + SYM_ROUND]
     ld r1, [ctx + CTX_ROUND]
     jne r0, r1, .bad
@@ -317,7 +336,13 @@ repl_reg_offset:
     call cstr_eq
     jeq r0, 0, .bad
     ld r0, [s0 + SYM_VAL + VAL_V]
-    jae r0, 31, .bad
+    jae r0, REPL_REG_COUNT, .bad
+    if REPL_X64
+        jeq r0, 4, .sp
+    end
+    if REPL_RV
+        jeq r0, 2, .sp
+    end
     shl r0, 3
     jmp .done
 .sp:
@@ -520,10 +545,21 @@ repl_print_regs:
     call repl_puts
     lea r0, repl_reg_sep
     call repl_puts
+    jb s0, REPL_REG_COUNT, .ordinary
+    lea r0, repl_state + RP_REGS + REPL_SP
+    mov r1, s0
+    sub r1, REPL_REG_COUNT
+    shl r1, 3
+    add r0, r1
+    ld r0, [r0 + 0]
+    if REPL_NATIVE_TARGET == 0
+        jne s0, REPL_REG_COUNT + 2, .value
+        shr r0, 28
+        and r0, 15
+    end
+    jmp .value
+.ordinary:
     ld r0, [s2 + 0]
-    jne s0, 33, .value
-    shr r0, 28
-    and r0, 15
 .value:
     call repl_hex
     lea r0, str_nl
@@ -531,7 +567,7 @@ repl_print_regs:
     add s0, 1
     add s1, 5
     add s2, 8
-    jb s0, 34, .loop
+    jb s0, REPL_REG_COUNT + 3, .loop
     pop s2
     pop s1
     pop s0
@@ -551,6 +587,8 @@ repl_msg_alias:
     emit 1, "That map alias is unavailable. Try :x @stack or press Tab after :x.", 10, 0
 repl_msg_no_symbols:
     emit 1, "No matching names. Try :symbols PREFIX or define a label in a :data or :code cell.", 10, 0
+repl_msg_no_image:
+    emit 1, "No memory is mapped for this target yet. Assemble a line or add a :data cell.", 10, 0
 repl_offset_label:
     emit 1, "offset  ", 0
 repl_width_label:
@@ -574,13 +612,36 @@ repl_reg_sp:
 repl_reg_pc:
     emit 1, "pc", 0
 repl_reg_nzcv:
-    emit 1, "nzcv", 0
+    if REPL_X64
+        emit 1, "eflags", 0
+    else
+        if REPL_RV
+            emit 1, "fcsr", 0
+        else
+            emit 1, "nzcv", 0
+        end
+    end
+repl_reg_flags_alias:
+    emit 1, "flags", 0
 repl_reg_names:
+    if REPL_X64
+        emit 1, "rax",0,0, "rcx",0,0, "rdx",0,0, "rbx",0,0
+        emit 1, "rsp",0,0, "rbp",0,0, "rsi",0,0, "rdi",0,0
+        emit 1, "r8",0,0,0, "r9",0,0,0, "r10",0,0, "r11",0,0
+        emit 1, "r12",0,0, "r13",0,0, "r14",0,0, "r15",0,0
+        emit 1, "sp",0,0,0, "pc",0,0,0, "flags",0
+    else
     emit 1, "x0",0,0,0, "x1",0,0,0, "x2",0,0,0, "x3",0,0,0, "x4",0,0,0
     emit 1, "x5",0,0,0, "x6",0,0,0, "x7",0,0,0, "x8",0,0,0, "x9",0,0,0
     emit 1, "x10",0,0, "x11",0,0, "x12",0,0, "x13",0,0, "x14",0,0
     emit 1, "x15",0,0, "x16",0,0, "x17",0,0, "x18",0,0, "x19",0,0
     emit 1, "x20",0,0, "x21",0,0, "x22",0,0, "x23",0,0, "x24",0,0
     emit 1, "x25",0,0, "x26",0,0, "x27",0,0, "x28",0,0, "x29",0,0
-    emit 1, "x30",0,0, "sp",0,0,0, "pc",0,0,0, "nzcv",0
+    emit 1, "x30",0,0
+    if REPL_RV
+        emit 1, "x31",0,0, "sp",0,0,0, "pc",0,0,0, "fcsr",0
+    else
+        emit 1, "sp",0,0,0, "pc",0,0,0, "nzcv",0
+    end
+    end
 align 4

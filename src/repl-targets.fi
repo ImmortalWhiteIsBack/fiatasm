@@ -1,0 +1,177 @@
+; repl-targets.fi – Select the active ISA and build its embedded prelude.
+;
+; Layer: portable Lira. Switching requires a clean session so symbol worlds
+; and mapped code never mix. A foreign ISA is assembled into readable bytes
+; with no native register state. All routines preserve s0..s4.
+
+; repl_target_command(name=r0) – print the current ISA or select a clean one.
+repl_target_command:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r0
+    lea s1, repl_state
+    ld1 r0, [s0 + 0]
+    jeq r0, 0, .info
+    mov r0, s0
+    call repl_target_id
+    jlt r0, 0, .unknown
+    mov s2, r0
+    ld r0, [s1 + RP_TARGET]
+    jeq r0, s2, .info
+    ld r0, [s1 + RP_PENDING + BUF_LEN]
+    jne r0, 0, .dirty
+    ld r0, [s1 + RP_SOURCE + BUF_LEN]
+    ld r1, [s1 + RP_PRELUDE_LEN]
+    jne r0, r1, .dirty
+    st [s1 + RP_TARGET], s2
+    call repl_reset
+.info:
+    lea r0, repl_target_label
+    call repl_puts
+    ld r0, [s1 + RP_TARGET]
+    call repl_target_name
+    call repl_puts
+    ld r0, [s1 + RP_TARGET]
+    jeq r0, REPL_NATIVE_TARGET, .local
+    lea r0, repl_target_foreign
+    jmp .describe
+.local:
+    ld r0, [s1 + RP_GUEST]
+    jeq r0, 0, .host
+    lea r0, repl_target_guest
+    jmp .describe
+.host:
+    lea r0, repl_target_local
+.describe:
+    call repl_puts
+    jmp .done
+.dirty:
+    lea r0, repl_target_dirty
+    call repl_puts
+    jmp .done
+.unknown:
+    lea r0, repl_target_usage
+    call repl_puts
+.done:
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; repl_target_id(name=r0) -> r0 target ID or -1.
+repl_target_id:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    lea s1, repl_target_choices
+.loop:
+    ld4 r1, [s1 + 0]
+    jeq r1, 0, .unknown
+    lea r0, repl_target_choices
+    add r1, r0
+    mov r0, s0
+    call cstr_eq
+    jne r0, 0, .found
+    add s1, 8
+    jmp .loop
+.found:
+    ld4 r0, [s1 + 4]
+    jmp .done
+.unknown:
+    set r0, -1
+.done:
+    pop s1
+    pop s0
+    return
+
+; repl_target_name(id=r0) -> r0 name string.
+repl_target_name:
+    begin
+    shl r0, 2
+    lea r1, repl_target_choices
+    mov r2, r0
+    shl r2, 1
+    add r2, r1
+    ld4 r0, [r2 + 0]
+    add r0, r1
+    return
+
+; repl_target_prelude() – append the selected Lira library and shared types.
+repl_target_prelude:
+    begin
+    push s0
+    lea s0, repl_state
+    ld r0, [s0 + RP_TARGET]
+    shl r0, 3
+    lea r1, repl_target_preludes
+    add r0, r1
+    ld4 r2, [r0 + 4]
+    ld4 r0, [r0 + 0]
+    add r1, r0
+    mov r0, s0
+    add r0, RP_SOURCE
+    call buf_put
+    lea r1, repl_target_common
+    set r2, repl_target_common_end - repl_target_common
+    mov r0, s0
+    add r0, RP_SOURCE
+    call buf_put
+    ld r0, [s0 + RP_SOURCE + BUF_LEN]
+    st [s0 + RP_PRELUDE_LEN], r0
+    pop s0
+    return
+
+align 4
+repl_target_choices:
+    emit 4, repl_target_arm_name - repl_target_choices, 0
+    emit 4, repl_target_x64_name - repl_target_choices, 1
+    emit 4, repl_target_rv_name - repl_target_choices, 2
+    emit 4, repl_target_native_name - repl_target_choices, REPL_NATIVE_TARGET
+    emit 4, 0, 0
+repl_target_preludes:
+    emit 4, repl_target_arm - repl_target_preludes, repl_target_arm_end - repl_target_arm
+    emit 4, repl_target_x64 - repl_target_preludes, repl_target_x64_end - repl_target_x64
+    emit 4, repl_target_rv - repl_target_preludes, repl_target_rv_end - repl_target_rv
+repl_target_arm:
+    emit 1, "include ", 34, "<fiat>/lira-a64.fi", 34, 10
+repl_target_arm_end:
+repl_target_x64:
+    emit 1, "include ", 34, "<fiat>/lira-x64.fi", 34, 10
+repl_target_x64_end:
+repl_target_rv:
+    emit 1, "include ", 34, "<fiat>/lira-rv64.fi", 34, 10
+repl_target_rv_end:
+repl_target_common:
+    emit 1, "include ", 34, "<fiat>/std.fi", 34, 10
+    emit 1, "include ", 34, "<fiat>/types.fi", 34, 10
+repl_target_common_end:
+repl_target_arm_name:
+    emit 1, "arm64", 0
+repl_target_x64_name:
+    emit 1, "x86-64", 0
+repl_target_rv_name:
+    emit 1, "rv64", 0
+repl_target_native_name:
+    emit 1, "native", 0
+repl_target_label:
+    emit 1, "Target  ", 0
+repl_target_foreign:
+    emit 1, "  (assemble only). :rule inspects rules and :x @code reads assembled bytes.", 10, 0
+repl_target_local:
+    emit 1, "  (native execution).", 10, 0
+repl_target_guest:
+    emit 1, "  (QEMU guest execution).", 10, 0
+repl_target_dirty:
+    emit 1, "This session contains source. Use :reset to clear it before changing the target.", 10, 0
+repl_target_usage:
+    emit 1, "Use :target arm64, :target x86-64, :target rv64, or :target native.", 10, 0
+repl_target_no_run:
+    emit 1, "This target can assemble here. Use :code to keep these bytes or :target native after :reset to execute.", 10, 0
+repl_target_no_regs:
+    emit 1, "This target is assemble-only. Try :rule to inspect rules or :x to inspect assembled bytes.", 10, 0
+repl_target_bytes:
+    emit 1, "Assembled bytes", 10, 0
+align 4

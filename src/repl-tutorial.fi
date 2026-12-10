@@ -15,6 +15,10 @@ repl_tutorial:
     mov r0, s0
     call cstr_eq
     jne r0, 0, .intro
+    lea r1, repl_topic_next
+    mov r0, s0
+    call cstr_eq
+    jne r0, 0, .next_lesson
     lea s1, repl_topics
 .find:
     ld4 r1, [s1 + 0]
@@ -26,11 +30,30 @@ repl_tutorial:
     jne r0, 0, .lesson
     add s1, 8
     jmp .find
+.next_lesson:
+    lea r0, repl_state
+    ld r0, [r0 + RP_TUTORIAL]
+    lea s1, repl_topics
+    add s1, r0
+    lea r0, repl_topic_end
+    jae s1, r0, .complete
 .lesson:
     ld4 r1, [s1 + 4]
     lea r0, repl_topics
     add r0, r1
     call repl_puts
+    lea r1, repl_topics
+    sub s1, r1
+    add s1, 8
+    lea r0, repl_state
+    st [r0 + RP_TUTORIAL], s1
+    jmp .done
+.complete:
+    lea r0, repl_tutorial_finished
+    call repl_puts
+    lea r0, repl_state
+    set r1, 0
+    st [r0 + RP_TUTORIAL], r1
     jmp .done
 .unknown:
     lea r0, repl_topic_unknown
@@ -46,9 +69,34 @@ repl_tutorial:
 align 4
 repl_topics:
     emit 4, repl_topic_regs - repl_topics, repl_lesson_regs - repl_topics
+    emit 4, repl_topic_cells - repl_topics, repl_lesson_cells - repl_topics
     emit 4, repl_topic_memory - repl_topics, repl_lesson_memory - repl_topics
     emit 4, repl_topic_structs - repl_topics, repl_lesson_structs - repl_topics
+    emit 4, repl_topic_calls - repl_topics, repl_lesson_calls - repl_topics
+    emit 4, repl_topic_rules - repl_topics, repl_lesson_rules - repl_topics
+    emit 4, repl_topic_faults - repl_topics, repl_lesson_faults - repl_topics
+    emit 4, repl_topic_panes - repl_topics, repl_lesson_panes - repl_topics
+    emit 4, repl_topic_targets - repl_topics, repl_lesson_targets - repl_topics
+    emit 4, repl_topic_guests - repl_topics, repl_lesson_guests - repl_topics
+repl_topic_end:
+    emit 4, repl_topic_next - repl_topics, 0
     emit 4, 0, 0
+repl_topic_next:
+    emit 1, "next", 0
+repl_topic_cells:
+    emit 1, "cells", 0
+repl_topic_calls:
+    emit 1, "calls", 0
+repl_topic_rules:
+    emit 1, "rules", 0
+repl_topic_faults:
+    emit 1, "faults", 0
+repl_topic_panes:
+    emit 1, "panes", 0
+repl_topic_targets:
+    emit 1, "targets", 0
+repl_topic_guests:
+    emit 1, "guests", 0
 repl_topic_question:
     emit 1, "?", 0
 repl_topic_regs:
@@ -69,15 +117,40 @@ repl_topic_intro:
     emit 1, "  :tutorial registers   use native and Lira register names", 10
     emit 1, "  :tutorial memory      define bytes and find readable addresses", 10
     emit 1, "  :tutorial structs     inspect an aligned field by name", 10, 10
+    emit 1, "  :tutorial cells       collect, review, run, and cancel a block", 10
+    emit 1, "  :tutorial calls       define a callable label and use the stack", 10
+    emit 1, "  :tutorial rules       define, inspect, and select guarded rules", 10
+    emit 1, "  :tutorial faults      see which state survives a failed cell", 10
+    emit 1, "  :tutorial panes       use the mouse and keyboard in the dashboard", 10
+    emit 1, "  :tutorial targets     change the ruleset and inspect foreign bytes", 10, 10
+    emit 1, "  :tutorial guests      run foreign code and return to the host", 10, 10
+    emit 1, "  :tutorial next        walk the lessons in order", 10, 10
+    emit 1, "Use the native target for execution lessons. Type examples line by line.", 10
     emit 1, "Tab completes commands and tutorial topics. :help lists all commands.", 10, 0
 repl_lesson_regs:
     emit 1, "Registers persist across cells. Read them using a dollar prefix.", 10, 10
     emit 1, "  set r0, 40", 10
     emit 1, "  add r0, 2", 10
     emit 1, "  :p $r0", 10
-    emit 1, "  :p $x0", 10
+    if REPL_X64
+        emit 1, "  :p $rdi", 10
+    else
+        if REPL_RV
+            emit 1, "  :p $x10", 10
+        else
+            emit 1, "  :p $x0", 10
+        end
+    end
     emit 1, "  :regs", 10, 10
-    emit 1, "Lira r0 and native x0 refer to the same register on arm64.", 10, 0
+    if REPL_X64
+        emit 1, "Lira r0 and native rdi refer to the same register on x86-64.", 10, 0
+    else
+        if REPL_RV
+            emit 1, "Lira r0 and native x10 refer to the same register on RV64.", 10, 0
+        else
+            emit 1, "Lira r0 and native x0 refer to the same register on arm64.", 10, 0
+        end
+    end
 repl_lesson_memory:
     emit 1, "Define a label and a byte string in a writable data cell.", 10, 10
     emit 1, "  :begin", 10
@@ -103,4 +176,67 @@ repl_lesson_structs:
     emit 1, "  :offset TutorialPoint.value", 10
     emit 1, "  :field tutorial_point, TutorialPoint.value", 10, 10
     emit 1, "The value starts at offset 8. Its first byte is 2a in the hex view.", 10, 0
+align 4
+
+repl_lesson_cells:
+    emit 1, "Collect a block before executing it", 10, 10
+    emit 1, "  :begin", 10, "  set r0, 10", 10, "  add r0, 32", 10
+    emit 1, "  :show", 10, "  :p $r0", 10, "  :run", 10, "  :p $r0", 10, 10
+    emit 1, "Before :run, :p still reads the previous value. After :run, r0 is 42.", 10
+    emit 1, "Use :cancel to discard a block. Pasting assembly into a TTY also stages it.", 10
+    emit 1, "Use :code for callable instructions or :data for writable bytes.", 10, 0
+repl_lesson_calls:
+    emit 1, "Define and call a function", 10, 10
+    emit 1, "  :begin", 10, "  tutorial_twice:", 10, "      add r0, r0", 10
+    emit 1, "      ret", 10, "  :code", 10, "  set r0, 21", 10
+    emit 1, "  call tutorial_twice", 10, "  :p $r0", 10, 10
+    emit 1, "The saved function returns 42 in r0. :symbols tutorial_ finds its address.", 10
+    emit 1, "Try push r0 then :x $sp, 8 to see 2a at the saved stack pointer.", 10
+    emit 1, "Use pop r0 to recover the value and move the stack pointer back.", 10, 0
+repl_lesson_rules:
+    emit 1, "Write and inspect an instruction rule", 10, 10
+    emit 1, "  :begin", 10, "  rule tutorial_add d:reg, n", 10
+    emit 1, "  | n == 0 => fill 0", 10, "  | => add d, n", 10, "  end", 10
+    emit 1, "  :code", 10, "  :rule tutorial_*", 10
+    emit 1, "  set r0, 40", 10, "  tutorial_add r0, 2", 10
+    emit 1, "  tutorial_add r0, 0", 10, "  :p $r0", 10, 10
+    emit 1, "The first arm emits zero bytes when n is zero. The second emits an add.", 10
+    emit 1, "The result is 42. Tab completes the new mnemonic from the settled rules.", 10, 0
+repl_lesson_faults:
+    emit 1, "Watch a fault roll back a pending cell", 10, 10
+    emit 1, "  set r0, 42", 10, "  :begin", 10, "  set r0, 99", 10
+    emit 1, "  set r1, 0", 10, "  ld r2, [r1 + 0]", 10, "  :run", 10
+    emit 1, "  :p $r0", 10, "  :show", 10, "  :cancel", 10, 10
+    emit 1, "The load faults. r0 stays 42 and :show keeps the failed source available.", 10
+    emit 1, "A timed-out cell is handled the same way. Earlier successful cells are retained.", 10, 0
+repl_lesson_panes:
+    emit 1, "Navigate and resize the dashboard", 10, 10
+    emit 1, "  Ctrl-T              toggle the dashboard", 10
+    emit 1, "  click a pane        set focus for Page Up / Page Down", 10
+    emit 1, "  wheel over a pane   scroll its registers or bytes", 10
+    emit 1, "  drag center border  change the pane widths", 10
+    emit 1, "  drag bottom border  give the dashboard more or fewer rows", 10, 10
+    emit 1, "Try :x @stack, 32 to select the memory view. Use :maps to pick another range.", 10
+    emit 1, "The dashboard adapts to terminal resizing. :panels auto restores automatic layout.", 10, 0
+repl_lesson_targets:
+    emit 1, "Inspect a foreign ISA with the same REPL", 10, 10
+    emit 1, "From an empty session, try the following.", 10, 10
+    emit 1, "  :target rv64", 10, "  :rule add*", 10, "  addi x10, x0, 42", 10
+    emit 1, "  :x @code, 4", 10, 10
+    emit 1, "The RISC-V instruction assembles to 13 05 a0 02. No native registers are changed.", 10
+    emit 1, "Use :target arm64 or :target x86-64 to inspect another set of rules.", 10
+    emit 1, "After storing source, :reset clears that session so you can switch again.", 10
+    emit 1, "Return to local execution with :target native. Include custom rules as Fiat source.", 10
+    emit 1, "Use :qemu to run the selected ISA in a separate guest session.", 10, 0
+repl_lesson_guests:
+    emit 1, "Run foreign code and return to the host", 10, 10
+    emit 1, "Install QEMU user mode on Linux, or build the QEMU Docker image on macOS.", 10
+    emit 1, "Guest executables are built by make repl. Then, from the native REPL, try:", 10, 10
+    emit 1, "  set r0, 17", 10, "  :qemu rv64", 10, "  :target", 10
+    emit 1, "  addi x10, x0, 40", 10, "  addi x10, x10, 2", 10
+    emit 1, "  :p $x10", 10, "  :quit", 10, "  :p $r0", 10, 10
+    emit 1, "Inside the guest, :target reports QEMU and x10 is 42. After :quit the host r0 is 17.", 10
+    emit 1, "The guest has its own source, stack, registers and memory maps.", 10, 0
+repl_tutorial_finished:
+    emit 1, "You finished the guided lessons. :tutorial lists the topics for review.", 10, 0
 align 4

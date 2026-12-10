@@ -46,9 +46,14 @@ repl_main:
     dev DEV_MEM
     jlt r0, 0, .init_fail
     st [s0 + RP_HISTORY], r0
+    set r0, REPL_NATIVE_TARGET
+    st [s0 + RP_TARGET], r0
+    lea r0, repl_qemu_env
+    call repl_getenv
+    st [s0 + RP_GUEST], r0
     call repl_reset
     call repl_terminal_init
-    set r0, DARWIN_SIGINT
+    set r0, REPL_SIGINT
     set r1, 1                             ; SIG_IGN in the parent
     call repl_signal_mode
     ld r0, [s0 + RP_TTY]
@@ -73,6 +78,10 @@ repl_main:
     ld r0, [s0 + RP_MULTI]
     jne r0, 0, .prompt
     set r0, REPL_RUN
+    ld r1, [s0 + RP_TARGET]
+    jeq r1, REPL_NATIVE_TARGET, .single_cell
+    set r0, REPL_CODE
+.single_cell:
     call repl_submit
     jmp .discard
 
@@ -133,9 +142,18 @@ repl_main:
     jeq r0, 16, .tutorial
     jeq r0, REPL_RULE, .query
     jeq r0, 24, .panels
+    jeq r0, 25, .target
+    jeq r0, 26, .qemu
     jmp .done
 .submit:
     mov s4, r0
+    jne s4, REPL_RUN, .take_argument
+    ld r0, [s0 + RP_TARGET]
+    jeq r0, REPL_NATIVE_TARGET, .take_argument
+    lea r0, repl_target_no_run
+    call repl_puts
+    jmp .prompt
+.take_argument:
     ld1 r0, [s2 + 0]
     jeq r0, 0, .submit_pending
     mov r0, s2
@@ -154,8 +172,22 @@ repl_main:
 .multi:
     set r0, 1
     st [s0 + RP_MULTI], r0
+    ld r0, [s0 + RP_TARGET]
+    jeq r0, REPL_NATIVE_TARGET, .live_multi
+    lea r0, repl_multi_foreign_hint
+    call repl_puts
+    jmp .prompt
+.live_multi:
+    lea r0, repl_multi_hint
+    call repl_puts
     jmp .prompt
 .regs:
+    ld r0, [s0 + RP_TARGET]
+    jeq r0, REPL_NATIVE_TARGET, .live_regs
+    lea r0, repl_target_no_regs
+    call repl_puts
+    jmp .prompt
+.live_regs:
     call repl_print_regs
     jmp .prompt
 .reset:
@@ -188,6 +220,14 @@ repl_main:
 .panels:
     mov r0, s2
     call repl_panels_command
+    jmp .prompt
+.target:
+    mov r0, s2
+    call repl_target_command
+    jmp .prompt
+.qemu:
+    mov r0, s2
+    call repl_qemu_command
     jmp .prompt
 .cancel:
 .discard:
@@ -244,11 +284,7 @@ repl_reset:
     lea r0, repl_org
     ld r1, [s0 + RP_IMAGE]
     call repl_append_number
-    lea r1, repl_prelude
-    set r2, repl_prelude_end - repl_prelude
-    mov r0, s0
-    add r0, RP_SOURCE
-    call buf_put
+    call repl_target_prelude
     pop s0
     return
 
@@ -326,10 +362,12 @@ repl_submit:
 
     mov s4, s3
     jeq s1, REPL_DATA, .round
+    ld r0, [s0 + RP_TARGET]
+    jne r0, REPL_NATIVE_TARGET, .round
     mov r0, s3
-    and r0, 3
+    and r0, REPL_ALIGN - 1
     jne r0, 0, .bad_code
-    add s4, 4                              ; stop trap
+    add s4, REPL_TRAP_SIZE                 ; stop trap
 .round:
     set r3, REPL_PAGE - 1
     add s4, r3
@@ -367,10 +405,13 @@ repl_submit:
     mov r2, s4
     call mem_copy
     jeq s1, REPL_DATA, .record
+    ld r0, [s0 + RP_TARGET]
+    jne r0, REPL_NATIVE_TARGET, .readonly
     lea r0, repl_trap_word
-    ld4 r1, [r0 + 0]
+    mov r1, r0
     ld r0, [s0 + RP_STOP]
-    st4 [r0 + 0], r1
+    set r2, REPL_TRAP_SIZE
+    call mem_copy
     ld r0, [s0 + RP_ENTRY]
     mov r1, s4
     call repl_icache
@@ -383,6 +424,13 @@ repl_submit:
 
     call repl_run_cell
     jne r0, 0, .unmap
+    jmp .record
+.readonly:
+    ld r0, [s0 + RP_ENTRY]
+    mov r1, s4
+    set r2, 1
+    call repl_protect
+    jne r0, 0, .map_error
 .record:
     ld r0, [s0 + RP_LENGTH]
     shr r0, 14
@@ -408,13 +456,26 @@ repl_submit:
     lea r0, repl_fill
     call repl_append_number
     jeq s1, REPL_DATA, .commit
-    jeq s1, REPL_CODE, .commit
+    jeq s1, REPL_CODE, .code_ready
     lea r0, repl_result
     call repl_puts
-    ld r0, [s0 + RP_REGS]
+    ld r0, [s0 + RP_REGS + REPL_RESULT_OFF]
     call repl_hex
     lea r0, str_nl
     call repl_puts
+    jmp .commit
+.code_ready:
+    ld r0, [s0 + RP_TARGET]
+    jeq r0, REPL_NATIVE_TARGET, .commit
+    lea r0, repl_target_bytes
+    call repl_puts
+    ld r0, [s0 + RP_ENTRY]
+    st [s0 + RP_PANEL_WATCH], r0
+    mov r1, s3
+    jb s3, 64, .preview
+    set r1, 64
+.preview:
+    call repl_dump
 .commit:
     set r0, 0
     jmp .done
@@ -509,8 +570,8 @@ repl_run_cell:
     call repl_execute
 .fault:
     ld r0, [s1 + RX_STATUS]
-    jeq r0, DARWIN_SIGALRM, .timeout
-    jeq r0, DARWIN_SIGINT, .interrupted
+    jeq r0, REPL_SIGALRM, .timeout
+    jeq r0, REPL_SIGINT, .interrupted
     ld r0, [s1 + RX_PC]
     jeq r0, 0, .lost
     lea r0, repl_msg_fault
@@ -544,6 +605,7 @@ repl_wait:
     shl r0, 32
     sar r0, 32
     set r2, 0
+    set r3, 0
     jle r0, 0, .bad
     mov r1, ctx
     add r1, 176
@@ -581,7 +643,7 @@ repl_request:
     pop s0
     return
 .child:
-    set r0, DARWIN_SIGINT
+    set r0, REPL_SIGINT
     set r1, 0                             ; default action while assembling
     call repl_signal_mode
     call repl_assemble
@@ -829,17 +891,12 @@ repl_fill:
 repl_root:
     emit 1, "<repl>", 0
 repl_root_end:
-repl_prelude:
-    emit 1, "include ", 34, "<fiat>/lira-a64.fi", 34, 10
-    emit 1, "include ", 34, "<fiat>/std.fi", 34, 10
-    emit 1, "include ", 34, "<fiat>/types.fi", 34, 10
-repl_prelude_end:
 repl_msg_org:
     emit 1, "org: the REPL assigns cell addresses", 0
 repl_msg_overlay:
     emit 1, "source overlays are unavailable in the REPL", 10, 0
 repl_msg_code_size:
-    emit 1, "executable cells require a whole number of arm64 instructions", 10, 0
+    emit 1, "executable cells require a whole number of native instructions", 10, 0
 repl_msg_image_size:
     emit 1, "session image is full; use :reset", 10, 0
 repl_msg_changed:
@@ -848,6 +905,10 @@ repl_msg_map:
     emit 1, "could not map REPL memory", 10, 0
 repl_msg_command:
     emit 1, "Unknown command. Type :help or press Tab after a command prefix.", 10, 0
+repl_multi_hint:
+    emit 1, "Collecting a cell. :run executes, :code keeps code, :data stores bytes, :cancel discards.", 10, 0
+repl_multi_foreign_hint:
+    emit 1, "Collecting a cell. :code assembles it, :data stores bytes, :cancel discards.", 10, 0
 repl_msg_pending:
     emit 1, "No pending source. Type :begin to collect lines, or supply a statement after the command.", 10, 0
 repl_msg_reset:
@@ -872,7 +933,7 @@ repl_help:
     emit 1, "  :data                 keep the cell as writable data", 10
     emit 1, "  :show                 review pending source", 10
     emit 1, "  :cancel               discard pending source", 10
-    emit 1, "  :regs                 show native registers, SP, PC and NZCV", 10
+    emit 1, "  :regs                 show native registers, stack pointer, PC and flags", 10
     emit 1, "  :panels [on|off|auto]  toggle register and memory panels (Ctrl-T)", 10
     emit 1, "  :p EXPR               evaluate a Fiat expression ($r0 reads a register)", 10
     emit 1, "  :x [ADDR[, BYTES]]    hex and ASCII view. Try :x @data or :x $sp - 16, 16", 10
@@ -880,6 +941,8 @@ repl_help:
     emit 1, "  :offset FIELD         inspect a struct field offset and width", 10
     emit 1, "  :field BASE, FIELD    inspect bytes at a named struct field", 10
     emit 1, "  :symbols [PREFIX]     list labels, or all names matching a prefix", 10
+    emit 1, "  :qemu [ISA]          run a separate QEMU guest. :quit returns to the host", 10
+    emit 1, "  :target [ISA]        show or select arm64, x86-64, rv64, or native", 10
     emit 1, "  :rule NAME|GLOB       show every matching rule or shape. Try :rule mov*", 10
     emit 1, "  :tutorial [TOPIC]     guided examples. Try :tutorial ?", 10
     emit 1, "  :reset                start a fresh session", 10
@@ -914,6 +977,8 @@ repl_commands:
     emit 4, repl_cmd_tutorial - repl_commands, 16
     emit 4, repl_cmd_rule - repl_commands, REPL_RULE
     emit 4, repl_cmd_panels - repl_commands, 24
+    emit 4, repl_cmd_target - repl_commands, 25
+    emit 4, repl_cmd_qemu - repl_commands, 26
     emit 4, repl_cmd_quit - repl_commands, 17
     emit 4, 0, 0
 repl_cmd_run:
@@ -952,6 +1017,10 @@ repl_cmd_rule:
     emit 1, "rule", 0
 repl_cmd_panels:
     emit 1, "panels", 0
+repl_cmd_target:
+    emit 1, "target", 0
+repl_cmd_qemu:
+    emit 1, "qemu", 0
 repl_cmd_quit:
     emit 1, "quit", 0
 align 4

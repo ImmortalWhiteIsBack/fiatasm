@@ -5,6 +5,29 @@
 ; The exchange mapping is shared with one child at a time. The live image,
 ; stack, source and register snapshot are private to the parent.
 
+let REPL_X64 = ELF_MACHINE == 62
+let REPL_RV = ELF_MACHINE == 243
+let REPL_NATIVE_TARGET = REPL_X64 + 2*REPL_RV
+let REPL_RESULT_OFF = 56*REPL_X64 + 80*REPL_RV
+let REPL_ALIGN = 4 - 3*REPL_X64
+let REPL_TRAP_SIZE = REPL_ALIGN
+let REPL_REG_COUNT = 31 - 15*REPL_X64 + REPL_RV
+let REPL_SP = 248 + 8*REPL_RV
+let REPL_PC = 256 + 8*REPL_RV
+let REPL_PSTATE = 264 + 8*REPL_RV
+
+rule repl.target.title
+    if REPL_X64
+        emit 1, "x86-64"
+    else
+        if REPL_RV
+            emit 1, "rv64"
+        else
+            emit 1, "arm64"
+        end
+    end
+end
+
 let REPL_PAGE = 16384
 let REPL_IMAGE = 1048576
 let REPL_STACK = 65536
@@ -72,3 +95,20 @@ let RP_PANEL_PREF = RP_MATCHES + REPL_MATCH_LIMIT*8
 let RP_PANEL_ON = RP_PANEL_PREF + 8
 let RP_PANEL_WATCH = RP_PANEL_ON + 8
 let RP_EDIT_TAIL = RP_PANEL_WATCH + 8
+let RP_ROWS = RP_EDIT_TAIL + REPL_LINE
+let RP_PANEL_SPLIT = RP_ROWS + 8
+let RP_PANEL_HEIGHT = RP_PANEL_SPLIT + 8
+let RP_PANEL_FOCUS = RP_PANEL_HEIGHT + 8
+let RP_PANEL_DRAG = RP_PANEL_FOCUS + 8
+let RP_PANEL_DRAW_HEIGHT = RP_PANEL_DRAG + 8
+let RP_PANEL_DRAW_ROWS = RP_PANEL_DRAW_HEIGHT + 8
+let RP_PANEL_DRAW_COLS = RP_PANEL_DRAW_ROWS + 8
+let RP_PANEL_DRAW_SPLIT = RP_PANEL_DRAW_COLS + 8
+let RP_PANEL_REG_FIRST = RP_PANEL_DRAW_SPLIT + 8
+let RP_TARGET = RP_PANEL_REG_FIRST + 8
+let RP_PRELUDE_LEN = RP_TARGET + 8
+let RP_TUTORIAL = RP_PRELUDE_LEN + 8
+let RP_GUEST = RP_TUTORIAL + 8
+let RP_QEMU_PIPE = RP_GUEST + 8             ; two 32-bit file descriptors
+let RP_PANEL_STRIDE = RP_QEMU_PIPE + 8
+let RP_PANE_FILL = RP_PANEL_STRIDE + 8    ; 3 KiB of frame rendering scratch

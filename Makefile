@@ -10,6 +10,13 @@ QRV ?= $(shell command -v qemu-riscv64-static || command -v qemu-riscv64 || echo
 HOST = $(shell uname -s)-$(shell uname -m)
 MAC_SRC = src/fiat-macos-arm64.fi
 MAC = build/fiat-macos-arm64
+REPL = build/fiat-repl
+REPL_GUESTS = build/fiat-repl-linux-a64 build/fiat-repl-linux-x64 build/fiat-repl-linux-rv64
+REPL_ISA ?= rv64
+REPL_GUEST_arm64 = build/fiat-repl-linux-a64
+REPL_GUEST_x86-64 = build/fiat-repl-linux-x64
+REPL_GUEST_rv64 = build/fiat-repl-linux-rv64
+FIAT_QEMU_IMAGE ?= fiat-repl-qemu:local
 
 fiat0: build/fiat0
 build/fiat0: seed/fiat0.c
@@ -21,6 +28,9 @@ build/fiat0-san: seed/fiat0.c
 ifeq ($(HOST),Darwin-arm64)
 HOST_FIAT = $(MAC)
 CHECKS = machocheck wasm twins settle replcheck
+REPL_SRC = src/fiat-repl-macos-arm64.fi
+REPL_ASM = $(MAC)
+REPL_VERIFY = codesign --verify --strict $(REPL)
 smoke: machocheck
 fiat: $(MAC)
 	python3 tests/run.py $(MAC)
@@ -57,20 +67,23 @@ endef
 
 $(MAC): $(MAC_SRC) src/*.fi lib/*.fi build/fiat0
 	$(call assemble_macos,$(F),$<,$@)
-REPL = build/fiat-repl
-$(REPL): src/fiat-repl-macos-arm64.fi src/*.fi lib/*.fi $(MAC)
-	$(call assemble_macos,$(MAC),$<,$@)
-repl: $(REPL)
-replcheck: $(REPL)
-	codesign --verify --strict $(REPL)
-	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' 0; \
-	$(F) src/fiat-repl-macos-arm64.fi "$$dir/seed"; \
-	$(MAC) src/fiat-repl-macos-arm64.fi "$$dir/native"; \
-	cmp "$$dir/seed" "$$dir/native"
-	python3 tests/repl.py $(REPL)
+$(REPL): $(REPL_SRC) src/*.fi lib/*.fi $(REPL_ASM)
+	$(call assemble_macos,$(REPL_ASM),$<,$@)
 else
 HOST_FIAT = build/fiat-x64
 CHECKS = isa elfcheck libfiat search withcheck m7 m8 wave3 wave4 wave6 wave7 types lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse
+ifeq ($(HOST),Linux-x86_64)
+REPL_SRC = src/fiat-repl-linux-x64.fi
+REPL_ASM = build/fiat-x64
+CHECKS += replcheck
+else ifeq ($(HOST),Linux-aarch64)
+REPL_SRC = src/fiat-repl-linux-a64.fi
+REPL_ASM = build/fiat-a64
+endif
+ifneq ($(REPL_SRC),)
+$(REPL): $(REPL_SRC) src/*.fi lib/*.fi $(REPL_ASM)
+	$(REPL_ASM) $< $@
+endif
 smoke: lux
 fiat: build/fiat-x64 build/fiat-a64 build/fiat-rv64
 	python3 tests/run.py build/fiat-x64
@@ -105,6 +118,30 @@ cross: build/fiat-x64 build/fiat-a64 build/fiat-rv64 $(MAC).unsigned
 	cmp $(MAC).unsigned build/x64-to-macos
 	cmp $(MAC).unsigned build/a64-to-macos
 	cmp $(MAC).unsigned build/rv64-to-macos
+endif
+
+ifneq ($(REPL_SRC),)
+repl: $(REPL) repl-guests
+repl-guests: $(REPL_GUESTS) build/fiat-qemu
+build/fiat-repl-linux-%: src/fiat-repl-linux-%.fi src/*.fi lib/*.fi $(REPL_ASM)
+	$(REPL_ASM) $< $@
+build/fiat-qemu: tools/fiat-qemu.sh
+	@mkdir -p build
+	cp $< $@
+	chmod 755 $@
+repl-qemu: $(REPL_GUEST_$(REPL_ISA)) build/fiat-qemu
+	FIAT_QEMU_IMAGE="$(FIAT_QEMU_IMAGE)" sh build/fiat-qemu "$(REPL_ISA)" "$(REPL_GUEST_$(REPL_ISA))"
+repl-qemu-image:
+	docker build --tag "$(FIAT_QEMU_IMAGE)" - < tools/repl-qemu.Dockerfile
+replqemucheck: $(REPL) repl-guests
+	FIAT_QEMU_IMAGE="$(FIAT_QEMU_IMAGE)" python3 tests/repl_qemu.py $(REPL)
+replcheck: $(REPL)
+	$(REPL_VERIFY)
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' 0; \
+	$(F) $(REPL_SRC) "$$dir/seed"; \
+	$(REPL_ASM) $(REPL_SRC) "$$dir/native"; \
+	cmp "$$dir/seed" "$$dir/native"
+	python3 tests/repl.py $(REPL)
 endif
 
 check: fiat0 lint conform fiat selfhost cross $(CHECKS)
@@ -207,4 +244,4 @@ clean:
 build/memcheck-x64 build/memcheck-a64: src/*.fi spikes/memcheck.fi
 build/lexdump-x64 build/lexdump-a64: src/*.fi spikes/lexdump.fi
 build/blockdump-x64 build/blockdump-a64: src/*.fi spikes/blockdump.fi
-.PHONY: fiat0 smoke check lint isa elfcheck libfiat search m7 m8 wave3 wave4 wave6 wave7 types conform fiat selfhost cross machocheck repl replcheck lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse clean
+.PHONY: fiat0 smoke check lint isa elfcheck libfiat search m7 m8 wave3 wave4 wave6 wave7 types conform fiat selfhost cross machocheck repl replcheck repl-guests repl-qemu repl-qemu-image replqemucheck lux blocks lexer memcheck lexdump blockdump embed wasm twins settle semantics observe translate reverse clean

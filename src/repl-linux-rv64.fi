@@ -1,0 +1,120 @@
+; repl-linux-rv64.fi – Linux RV64 syscall and signal-context adapter.
+;
+; Layer: native RISC-V syscalls and portable Lira state copies. The Linux
+; signal context puts the PC in slot zero, followed by x1..x31, then FP
+; state. The snapshot keeps x0 zero and records SP, PC and FCSR separately.
+; ABI references: Linux UAPI asm/{ucontext,sigcontext,ptrace}.h.
+; All returning routines preserve s0..s4.
+
+let REPL_NR_EXECVE = 221
+let REPL_NR_PIPE2 = 59
+let REPL_NR_DUP3 = 24
+let REPL_NR_RT_SIGACTION = 134
+let REPL_NR_RT_SIGRETURN = 139
+let REPL_NR_SIGALTSTACK = 132
+let REPL_NR_MPROTECT = 226
+let REPL_NR_IOCTL = 29
+let REPL_NR_WAIT4 = 260
+let REPL_NR_GETPID = 172
+let REPL_NR_KILL = 129
+let REPL_NR_SETITIMER = 103
+let REPL_NR_POLL = 73
+let REPL_SIGNAL_PC_BIAS = 0
+let REPL_RV_CONTEXT = 176
+let REPL_RV_FP = REPL_RV_CONTEXT + 256
+
+@says "Linux RV64 places the syscall number in a7 and returns in a0"
+rule repl.sys n
+    li x17, n
+    ecall
+    jalr x0, x1, 0
+end
+
+; repl_fork() -> r0 child PID (zero in child), or negative errno.
+repl_fork:
+    set r0, 17
+    set r1, 0
+    set r2, 0
+    set r3, 0
+    set r4, 0
+    repl.sys 220                            ; clone(SIGCHLD, 0, 0, 0, 0)
+
+; repl_map(bytes=r0, prot=r1, flags=r2) -> r0 address or negative errno.
+repl_map:
+    mov r3, r2
+    or r3, 0x20
+    mov r2, r1
+    mov r1, r0
+    set r0, 0
+    set r4, -1
+    set r5, 0
+    repl.sys 222
+
+; repl_icache_range(start=r0, end=r1, flags=0) – synchronize RV64 icache.
+repl_icache_range:
+    set r2, 0
+    repl.sys 259
+
+; repl_thread_save(ucontext=r0, snapshot=r1) – copy kernel registers.
+repl_thread_save:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    mov s1, r1
+    add r0, REPL_RV_CONTEXT + 8
+    mov r1, r0
+    mov r0, s1
+    add r0, 8
+    set r2, 248
+    call mem_copy
+    ld r0, [s0 + REPL_RV_CONTEXT]
+    st [s1 + REPL_PC], r0
+    ld r0, [s0 + REPL_RV_CONTEXT + 16]
+    st [s1 + REPL_SP], r0
+    ld4 r0, [s0 + REPL_RV_FP + 256]
+    st [s1 + REPL_PSTATE], r0
+    mov r0, s1
+    add r0, REPL_PSTATE + 8
+    mov r1, s0
+    add r1, REPL_RV_FP
+    set r2, 256
+    call mem_copy
+    pop s1
+    pop s0
+    return
+
+; repl_thread_restore(ucontext=r0, snapshot=r1, entry_pc=r2).
+repl_thread_restore:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    mov s1, r1
+    st [s0 + REPL_RV_CONTEXT], r2
+    add r0, REPL_RV_CONTEXT + 8
+    add r1, 8
+    set r2, 248
+    call mem_copy
+    ld r0, [s1 + REPL_SP]
+    st [s0 + REPL_RV_CONTEXT + 16], r0
+    ld r0, [s1 + REPL_PSTATE]
+    st4 [s0 + REPL_RV_FP + 256], r0
+    mov r0, s0
+    add r0, REPL_RV_FP
+    mov r1, s1
+    add r1, REPL_PSTATE + 8
+    set r2, 256
+    call mem_copy
+    pop s1
+    pop s0
+    return
+
+; repl_thread_pc(ucontext=r0) -> r0 interrupted PC.
+repl_thread_pc:
+    ld r0, [r0 + REPL_RV_CONTEXT]
+    c.ret0
+
+@from "RISC-V Unprivileged ISA, RV32I Base Integer Instruction Set, Environment Call and Breakpoints"
+repl_trap_word:
+    emit 4, 0x00100073                     ; EBREAK

@@ -21,23 +21,31 @@ let RABI_TCSETATTR = RABI_TCGETATTR + 8
 let RABI_GETENV = RABI_TCSETATTR + 8
 let RABI_IOCTL = RABI_GETENV + 8
 let RABI_SIGNAL = RABI_IOCTL + 8
+let RABI_POLL = RABI_SIGNAL + 8
+let RABI_EXECV = RABI_POLL + 8
+let RABI_PIPE = RABI_EXECV + 8
+let RABI_DUP2 = RABI_PIPE + 8
 
 
-let DARWIN_SIGUSR1 = 30
-let DARWIN_SIGTRAP = 5
-let DARWIN_SIGILL = 4
-let DARWIN_SIGBUS = 10
-let DARWIN_SIGSEGV = 11
-let DARWIN_SIGFPE = 8
-let DARWIN_SIGALRM = 14
-let DARWIN_SIGINT = 2
+let REPL_TERM_SIZE = 72
+let REPL_TERM_LFLAG = 24
+let REPL_TERM_RAW_MASK = 0x100 | 8 | 0x400 | 0x80 | 0x10
+let REPL_TERM_VMIN = 48
+let REPL_TERM_VTIME = 49
+
+let REPL_SIGUSR1 = 30
+let REPL_SIGTRAP = 5
+let REPL_SIGILL = 4
+let REPL_SIGBUS = 10
+let REPL_SIGSEGV = 11
+let REPL_SIGFPE = 8
+let REPL_SIGALRM = 14
+let REPL_SIGINT = 2
+let REPL_SIGPIPE = 13
 let DARWIN_UC_MCONTEXT = 48
 let DARWIN_MC_THREAD = 16
 let DARWIN_MC_NEON = 288
 let REPL_THREAD = DARWIN_MC_NEON - DARWIN_MC_THREAD
-let REPL_PC = 256
-let REPL_SP = 248
-let REPL_PSTATE = 264
 
 @says "tail-call a dyld-resolved libSystem function with its existing arguments"
 rule repl.os slot
@@ -64,6 +72,26 @@ repl_getenv:
     repl.os RABI_GETENV
 repl_signal_mode:
     repl.os RABI_SIGNAL
+repl_exec_program:
+    repl.os RABI_EXECV
+repl_pipe:
+    repl.os RABI_PIPE
+repl_dup_stdin:
+    set r1, 0
+    repl.os RABI_DUP2
+
+; repl_poll_input() -> r0 ready count, or zero when it is time to check resize.
+repl_poll_input:
+    begin
+    set r0, 1 << 32                        ; fd 0, events POLLIN (1)
+    push r0
+    getsp r0
+    set r1, 1
+    set r2, 125
+    macos.load t0, RABI_POLL
+    callr t0
+    pop r1
+    return
 
 ; repl_map(bytes=r0, prot=r1, shared=r2) -> address or -1. Preserves s0..s4.
 repl_map:
@@ -96,26 +124,26 @@ repl_execute:
     pop r1
     jne r0, 0, .fail
 
-    set r0, DARWIN_SIGUSR1
+    set r0, REPL_SIGUSR1
     call repl_signal_install
-    set r0, DARWIN_SIGTRAP
+    set r0, REPL_SIGTRAP
     call repl_signal_install
-    set r0, DARWIN_SIGILL
+    set r0, REPL_SIGILL
     call repl_signal_install
-    set r0, DARWIN_SIGBUS
+    set r0, REPL_SIGBUS
     call repl_signal_install
-    set r0, DARWIN_SIGSEGV
+    set r0, REPL_SIGSEGV
     call repl_signal_install
-    set r0, DARWIN_SIGFPE
+    set r0, REPL_SIGFPE
     call repl_signal_install
-    set r0, DARWIN_SIGALRM
+    set r0, REPL_SIGALRM
     call repl_signal_install
-    set r0, DARWIN_SIGINT
+    set r0, REPL_SIGINT
     call repl_signal_install
     set r0, 2
     macos.load t0, RABI_ALARM
     callr t0
-    set r0, DARWIN_SIGUSR1
+    set r0, REPL_SIGUSR1
     macos.load t0, RABI_RAISE
     callr t0
 .fail:
@@ -152,7 +180,7 @@ repl_signal:
     ld s1, [r2 + DARWIN_UC_MCONTEXT]
     add s1, DARWIN_MC_THREAD
     lea s2, repl_state
-    jne s0, DARWIN_SIGUSR1, .stop
+    jne s0, REPL_SIGUSR1, .stop
 
     ; Preserve Darwin's reserved x18 and non-NZCV PSTATE bits.
     ld r0, [s1 + 18*8]
@@ -184,7 +212,7 @@ repl_signal:
     ld r1, [s2 + RP_EXCHANGE]
     st [r1 + RX_PC], r0
     st [r1 + RX_STATUS], s0
-    jne s0, DARWIN_SIGTRAP, .exit
+    jne s0, REPL_SIGTRAP, .exit
     ld r2, [s2 + RP_STOP]
     jne r0, r2, .exit
 
