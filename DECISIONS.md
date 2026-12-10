@@ -3,6 +3,7 @@
 Newest first. Date, what, why, what would change it.
 
 - 2026-12-10. Place REPL compile scratch after the shared context layout and use the cold core in the REPL (`#51`). Each inspection and submission starts from a fresh child, so the persistent memo arena belongs to the resident CLI.
+- 2026-12-10. Enable Darwin feature declarations for the libfiat executable mapping and select cold parsing in the block-dump harness (`#51`). Both gates now build against the memo-enabled core layout.
 - 2026-12-10. Save both overlay loop pointers across `DEV_TRACE` (`#51`). The C ABI lets devices clobber temporary registers. `make search` caught the failure with tracing enabled.
 - 2026-12-10. Recheck the committed image before REPL inspection, and reject a malformed bracketed paste as one unit (`#51`). A cold build from changed includes can disagree with live memory, and a partially staged paste can run instructions the user did not submit separately.
 - 2026-12-10. Implement SPEC §10.1 incremental cell memo in self-hosted portable Lira (`src/memo.fi`, enabled via `HAS_MEMO = 1` in `src/libfiat-{x64,a64}.fi`, `HAS_MEMO = 0` in standalone `src/fiat-*.fi`) and retire `tools/fiat_session.c` (`#38`). Each `MemoEntry` is stored as a single self-contained block with relative internal offsets in a host-provided persistent `mmap` half-space so LRU eviction compacts surviving entries with a single `mem_copy` per entry and zero `malloc`/`free` inside Lira, keeping `build/fiat-x64` <= 32 KB and passing all M7/settle/LSP gates on both x86-64 and AArch64.

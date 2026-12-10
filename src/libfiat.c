@@ -9,6 +9,9 @@
  *   - All build allocations are reclaimed at end of `fiat_build()` and `fiat_free()`.
  */
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #include "../include/fiat.h"
 #include <dirent.h>
 #include <setjmp.h>
