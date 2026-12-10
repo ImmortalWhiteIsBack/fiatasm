@@ -7,7 +7,7 @@ Single source of truth for what is true of the codebase right now. Update this f
 | Milestone | Status | Evidence |
 |---|---|---|
 | M0. Intake | **done** | `make check` ends `ALL GREEN`; CI workflow in `.github/workflows/ci.yml` |
-| M1. Core in Lira (`src/`) | **in progress** | Step 1 (`mem.fi`, `DEV_MEM`) & Step 2 (`lex.fi`, 125 files × 2 CPUs, 0 failures) done; next: step 3 (`block.fi`) |
+| M1. Core in Lira (`src/`) | **in progress** | Steps 1 (`mem.fi`), 2 (`lex.fi`, 125 files × 2 CPUs), and 3 (`block.fi`, 129 files × 2 CPUs) done, 0 failures; next: step 4 (`name.fi`, `expr.fi`) |
 | M2. Self-hosting (`A = B = C`) | pending | Blocked on M1 |
 | M3. Both CPUs (`{x64, a64}` × `{x64, a64}`) | pending | Blocked on M2 |
 | M4. Real instruction sets | pending | Parallel after M3 |
@@ -20,9 +20,9 @@ Single source of truth for what is true of the codebase right now. Update this f
 
 ## Implementations
 
-- **`seed/fiat0.c`** (stage 0 bootstrap, C99): implements `SPEC.md` §§1–6 and `--with`. 93/93 conformance tests pass; ASan/UBSan + `spikes/twins.py` clean.
-- **`seed/lab.py`** (lab, Python 3): independent implementation of `SPEC.md` §§1–6, 11–13 (`--trace`, `--why`, `--listing`, `--provenance`, `--with`, `--coverage`, memo). 93/93 conformance tests pass.
-- **`src/`** (self-hosted core, Lira): `src/state.fi`, `src/mem.fi`, and `src/lex.fi` implemented and verified on x86-64 and AArch64 (`make memcheck lexdump`). Remaining M1 modules: `block.fi`, `name.fi`, `expr.fi`, `match.fi`, `exec.fi`, `settle.fi`, `trace.fi`, `main.fi`.
+- **`seed/fiat0.c`** (stage 0 bootstrap, C99): implements `SPEC.md` §§1–6 and `--with`. 93/93 conformance tests pass; ASan/UBSan + `spikes/twins.py` clean. Post-M2 plan: fold `seed/lab.py` observability (`--trace`, `--why`, `--listing`, `--provenance`, `--coverage`, `--stats`) into `seed/fiat0.c` and retire `seed/lab.py`.
+- **`seed/lab.py`** (lab, Python 3): independent implementation of `SPEC.md` §§1–6, 11–13 (`--trace`, `--why`, `--listing`, `--provenance`, `--with`, `--coverage`, memo). 93/93 conformance tests pass. Serves as differential fuzz oracle through M2.
+- **`src/`** (self-hosted core, Lira): `src/state.fi`, `src/mem.fi`, `src/lex.fi`, and `src/block.fi` implemented and verified on x86-64 and AArch64 (`make memcheck lexdump blockdump`). Remaining M1 modules: `name.fi`, `expr.fi`, `match.fi`, `exec.fi`, `settle.fi`, `trace.fi`, `main.fi`.
 
 ## Libraries
 

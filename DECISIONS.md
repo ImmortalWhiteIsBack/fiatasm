@@ -2,6 +2,7 @@
 
 Newest first. Date, what, why, what would change it.
 
+- 2026-12-10. Finish M1 → M2 self-hosting first (using `seed/lab.py` as the differential fuzz oracle for `src/fiat.fi`), then fold `--trace`/`--why`/`--listing`/`--provenance`/`--coverage` into `seed/fiat0.c` and retire `seed/lab.py`. Owner confirmed. Keeps `fiat0.c` a clean 1-to-1 blueprint during M1/M2 and leaves only two implementations (C bootstrap + self-hosted Lira) to maintain once M2 lands.
 - 2026-12-10. Apache 2.0 licence (`LICENSE`). Owner confirmed. Would change only by owner decision.
 - 2026-12-10. Adopt agentic guidance principles from `yrashk/ycxx`: `docs/LESSONS.md`, `STATUS.md` as one-place-per-fact, anti-bureaucracy-loop rule, no lost follow-ups, fast two-loop testing. Keeps multi-session work recoverable without process drag.
 - 2026-12-10. Document `.fi` files thoroughly: file headers with layer/ABI/register contracts, `@says` on non-obvious rules, `@from` on native encodings, register contracts on Lira functions. Owner's requirement; annotations are inert so bytes and rule identities do not change.

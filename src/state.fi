@@ -4,9 +4,10 @@
 ;
 ; Memory layout at `ctx` (4096-byte page allocated by `linux.fi` or host):
 ;   [0x000..0x07F]  fiat_dev table (16 * 8-byte C-ABI function pointers)
-;   [0x080..0x0FF]  reserved / small scratch
+;   [0x080..0x0FF]  small scratch (160..191 u64 fmt, 192..239 lex/parse temps)
 ;   [0x100..0x107]  CTX_SP (Linux initial stack pointer, owned by `linux.fi`)
-;   [0x200..0x2FF]  arenas, buffers, symbol/ghost tables, keyword cache
+;   [0x200..0x2FF]  arenas, buffers, symbol/ghost tables, round state
+;   [0x300..0x41F]  interned keyword and operator Sym* cache
 ;
 ; All struct fields are 8-byte aligned so portable Lira loads/stores are naturally
 ; aligned on both x86-64 and AArch64.
@@ -81,6 +82,69 @@ let LINE_FILE  = 16                         ; interned file path char*
 let LINE_NUM   = 24                         ; 1-based line number
 let LINE_SIZE  = 32
 
+; ---- AST Node struct (96 bytes) ----
+let NODE_STMT  = 0                          ; plain statement
+let NODE_IF    = 1                          ; if E ... [else ...] end
+let NODE_RULE  = 2                          ; single-statement rule
+let NODE_SHAPE = 3                          ; multi-statement shape rule
+
+let NODE_K     = 0                          ; node kind (0..3)
+let NODE_TOKS  = 8                          ; Tok* (statement tokens or if condition)
+let NODE_NT    = 16                         ; token count
+let NODE_A     = 24                         ; Buf of child Nodes (then branch, 24 bytes: 24..47)
+let NODE_B     = 48                         ; Buf of child Nodes (else branch, 24 bytes: 48..71)
+let NODE_PTR   = 72                         ; Rule* or Shape*
+let NODE_FILE  = 80                         ; source file char*
+let NODE_LINE  = 88                         ; 1-based line number
+let NODE_SIZE  = 96
+
+; ---- Pattern element struct (48 bytes) ----
+let PAT_LIT    = 0                          ; 1 if literal match, 0 if capture
+let PAT_TOK    = 8                          ; inline Tok (24 bytes: 8..31)
+let PAT_CAP    = 32                         ; Sym* capture name (if PAT_LIT == 0)
+let PAT_CLS    = 40                         ; Sym* class name (or 0)
+let PAT_SIZE   = 48
+
+; ---- Rule Arm struct (40 bytes) ----
+let ARM_GTOKS  = 0                          ; Tok* guard tokens
+let ARM_GN     = 8                          ; guard token count
+let ARM_BODY   = 16                         ; Buf of body Nodes (24 bytes: 16..39)
+let ARM_SIZE   = 40
+
+; ---- Rule struct (48 bytes) ----
+let RULE_PAT   = 0                          ; Pat* array
+let RULE_NP    = 8                          ; pattern element count
+let RULE_ARMS  = 16                         ; Arm* array
+let RULE_NA    = 24                         ; arm count
+let RULE_OLDER = 32                         ; next older Rule* under same head
+let RULE_OVER  = 40                         ; 1 if from --with overlay
+let RULE_SIZE  = 48
+
+; ---- Shape gap forbid (! ...) struct (32 bytes) ----
+let NOT_HAS    = 0                          ; Sym* for `! has x` (0 if pattern forbid)
+let NOT_PAT    = 8                          ; Pat* for `! PATTERN`
+let NOT_NP     = 16                         ; pattern element count
+let NOT_NEXT   = 24                         ; next Not* in list
+let NOT_SIZE   = 32
+
+; ---- Shape pattern line struct (48 bytes) ----
+let SL_MANY    = 0                          ; Sym* if `name...` run/gap, else 0
+let SL_LO      = 8                          ; min statements in gap
+let SL_HI      = 16                         ; max statements in gap (-1 for balanced block)
+let SL_NOTS    = 24                         ; Not* list of forbids (gaps only)
+let SL_PAT     = 32                         ; Pat* array (if SL_MANY == 0)
+let SL_NP      = 40                         ; pattern element count
+let SL_SIZE    = 48
+
+; ---- Shape struct (64 bytes) ----
+let SH_LINES   = 0                          ; SLine* array
+let SH_NL      = 8                          ; SLine count
+let SH_GTOKS   = 16                         ; Tok* optional `=> if E` guard
+let SH_GN      = 24                         ; guard token count
+let SH_BODY    = 32                         ; Buf of body Nodes (24 bytes: 32..55)
+let SH_OLDER   = 56                         ; next older Shape*
+let SH_SIZE    = 64
+
 ; ---- Offsets inside `ctx` ----
 let CTX_ARENA_P  = 0x200                    ; Arena (32 bytes)
 let CTX_ARENA_S  = 0x220                    ; Arena (32 bytes)
@@ -88,5 +152,39 @@ let CTX_OUT      = 0x240                    ; Buf   (24 bytes)
 let CTX_ERRS     = 0x258                    ; Buf   (24 bytes)
 let CTX_LINES    = 0x270                    ; Buf   (24 bytes, array of Line structs)
 let CTX_SYMTAB   = 0x288                    ; Sym** (pointer to SYMTAB_N bucket array)
-let CTX_KW_INC   = 0x290                    ; cached Sym* for "include"
-let CTX_KW_AT    = 0x298                    ; cached Sym* for "@"
+
+; ---- Interned keyword / operator Sym* cache (0x300..0x41F) ----
+let CTX_KW_END     = 0x300
+let CTX_KW_ELSE    = 0x308
+let CTX_KW_IF      = 0x310
+let CTX_KW_RULE    = 0x318
+let CTX_KW_LET     = 0x320
+let CTX_KW_EMIT    = 0x328
+let CTX_KW_FILL    = 0x330
+let CTX_KW_ORG     = 0x338
+let CTX_KW_ASSERT  = 0x340
+let CTX_KW_GHOST   = 0x348
+let CTX_KW_NEXT    = 0x350
+let CTX_KW_INC     = 0x358
+let CTX_KW_KNOWN   = 0x360
+let CTX_KW_HAS     = 0x368
+let CTX_KW_LAST    = 0x370
+let CTX_KW_FITS    = 0x378
+let CTX_KW_LEN     = 0x380
+let CTX_KW_FILE    = 0x388
+let CTX_KW_ARG     = 0x390
+let CTX_OP_ARROW   = 0x398                  ; "=>"
+let CTX_OP_BAR     = 0x3A0                  ; "|"
+let CTX_OP_COLON   = 0x3A8                  ; ":"
+let CTX_OP_COMMA   = 0x3B0                  ; ","
+let CTX_OP_LB      = 0x3B8                  ; "["
+let CTX_OP_RB      = 0x3C0                  ; "]"
+let CTX_OP_LP      = 0x3C8                  ; "("
+let CTX_OP_RP      = 0x3D0                  ; ")"
+let CTX_OP_DOLLAR  = 0x3D8                  ; "$"
+let CTX_OP_EQ      = 0x3E0                  ; "="
+let CTX_OP_Q       = 0x3E8                  ; "?"
+let CTX_KW_AT      = 0x3F0                  ; "@"
+let CTX_OP_MINUS   = 0x3F8                  ; "-"
+let CTX_OP_TILDE   = 0x400                  ; "~"
+let CTX_OP_BANG    = 0x408                  ; "!"

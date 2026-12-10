@@ -1,0 +1,9 @@
+; blockdump-x64.fi – x86-64 Linux wrapper for M1 step 3 AST parser verification.
+include "../lib/lira-x64.fi"
+include "../lib/std.fi"
+include "../lib/elf.fi"
+include "../lib/linux.fi"
+include "blockdump.fi"
+image_end:
+org image_end + 8192
+bss_end:

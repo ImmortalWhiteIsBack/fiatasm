@@ -1,0 +1,205 @@
+; blockdump.fi – M1 step 3 gate harness: loads & parses arg(1) with `src/block.fi` and dumps AST summary.
+;
+; Layer: portable Lira.
+; Output format: compact deterministic tree of nodes:
+;   S <nt>                 for STMT with nt tokens
+;   I <nt> ( ... ) ( ... ) for IF with nt condition tokens, then-nodes, else-nodes
+;   R <np> <na> [ ... ]    for RULE with np pattern elements, na arms (each: A <gn> ( ... ))
+;   H <nl> <gn> ( ... )    for SHAPE with nl pattern lines, gn guard tokens, body nodes
+
+include "../src/state.fi"
+include "../src/mem.fi"
+include "../src/lex.fi"
+include "../src/block.fi"
+
+; out_ch(c=r0) – append 1 byte to CTX_OUT. Preserves s0..s4.
+out_ch:
+    begin
+    mov r1, r0
+    mov r0, ctx
+    add r0, CTX_OUT
+    call buf_put1
+    return
+
+; out_u64(n=r0) – append unsigned decimal integer to CTX_OUT. Preserves s0..s4.
+out_u64:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    mov s1, ctx
+    add s1, 160
+    add s1, 31
+    set r1, 0
+    st1 [s1 + 0], r1
+    jne s0, 0, .loop
+    sub s1, 1
+    set r1, '0'
+    st1 [s1 + 0], r1
+    jmp .emit
+.loop:
+    jeq s0, 0, .emit
+    mov r0, s0
+    set r1, 10
+    rem r0, r1
+    div s0, r1
+    add r0, '0'
+    sub s1, 1
+    st1 [s1 + 0], r0
+    jmp .loop
+.emit:
+    mov r0, s1
+    call cstr_len
+    mov r2, r0
+    mov r1, s1
+    mov r0, ctx
+    add r0, CTX_OUT
+    call buf_put
+    pop s1
+    pop s0
+    return
+
+; dump_nodes(buf_ptr=r0) – recursively dump all Nodes in a Buf. Preserves s0..s4.
+dump_nodes:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    ld s0, [r0 + BUF_DATA]                  ; Node* cursor
+    ld s1, [r0 + BUF_LEN]
+    add s1, s0                              ; Node* end
+
+.loop:
+    jae s0, s1, .done
+    ld r0, [s0 + NODE_K]
+    jeq r0, NODE_STMT, .stmt
+    jeq r0, NODE_IF, .if
+    jeq r0, NODE_RULE, .rule
+    ; NODE_SHAPE
+    set r0, 'H'
+    call out_ch
+    ld s2, [s0 + NODE_PTR]                 ; Shape*
+    ld r0, [s2 + SH_NL]
+    call out_u64
+    set r0, ':'
+    call out_ch
+    ld r0, [s2 + SH_GN]
+    call out_u64
+    set r0, '('
+    call out_ch
+    mov r0, s2
+    add r0, SH_BODY
+    call dump_nodes
+    set r0, ')'
+    call out_ch
+    jmp .next
+
+.stmt:
+    set r0, 'S'
+    call out_ch
+    ld r0, [s0 + NODE_NT]
+    call out_u64
+    jmp .next
+
+.if:
+    set r0, 'I'
+    call out_ch
+    ld r0, [s0 + NODE_NT]
+    call out_u64
+    set r0, '('
+    call out_ch
+    mov r0, s0
+    add r0, NODE_A
+    call dump_nodes
+    set r0, ')'
+    call out_ch
+    set r0, '('
+    call out_ch
+    mov r0, s0
+    add r0, NODE_B
+    call dump_nodes
+    set r0, ')'
+    call out_ch
+    jmp .next
+
+.rule:
+    set r0, 'R'
+    call out_ch
+    ld s2, [s0 + NODE_PTR]                 ; Rule*
+    ld r0, [s2 + RULE_NP]
+    call out_u64
+    set r0, ':'
+    call out_ch
+    ld r0, [s2 + RULE_NA]
+    call out_u64
+    set r0, '['
+    call out_ch
+    ld s3, [s2 + RULE_NA]                   ; remaining arms
+    ld s2, [s2 + RULE_ARMS]                 ; Arm* cursor
+.arm_loop:
+    jeq s3, 0, .arm_done
+    set r0, 'A'
+    call out_ch
+    ld r0, [s2 + ARM_GN]
+    call out_u64
+    set r0, '('
+    call out_ch
+    mov r0, s2
+    add r0, ARM_BODY
+    call dump_nodes
+    set r0, ')'
+    call out_ch
+    add s2, ARM_SIZE
+    sub s3, 1
+    jmp .arm_loop
+.arm_done:
+    set r0, ']'
+    call out_ch
+
+.next:
+    set r0, ' '
+    call out_ch
+    add s0, NODE_SIZE
+    jmp .loop
+
+.done:
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+main:
+    begin
+    call lex_init
+    set r0, 1
+    dev DEV_ARG
+    jeq r0, 0, .usage
+    set r1, 0
+    call load_file
+
+    ; Parse into a top-level Nodes Buf allocated on arena P
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, BUF_SIZE
+    call arena_alloc
+    mov s0, r0
+    set r1, 0
+    set r2, 0
+    call parse_blocks
+
+    mov r0, s0
+    call dump_nodes
+    set r0, 10
+    call out_ch
+
+    set r0, 1
+    ld r1, [ctx + CTX_OUT + BUF_DATA]
+    ld r2, [ctx + CTX_OUT + BUF_LEN]
+    dev DEV_WRITE
+    return
+
+.usage:
+    set r0, 2
+    dev DEV_EXIT

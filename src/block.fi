@@ -1,0 +1,1172 @@
+; block.fi – Line stream to AST nodes: statements, `if`, `rule`, arms, and shapes (PLAN M1 step 3).
+;
+; Layer: portable Lira (names only r0..r6, s0..s4, ctx).
+; Depends on: `dev.fi`, `state.fi`, `mem.fi`, `lex.fi`.
+;
+; Calling convention:
+;   All public functions preserve s0..s4 and clobber only r0..r6.
+;
+; Public functions:
+;   sym_is_many(sym=r0) -> r0 (1 if ends with "...", else 0)
+;   tok_is(tok=r0, kind=r1, sym=r2) -> r0 (1 if match, else 0)
+;   find_op(toks=r0, n=r1, op_sym=r2) -> r0 (index or -1)
+;   node_add(nodes_buf=r0, node_ptr=r1)
+;   parse_pattern(toks=r0, n=r1, file=r2, line=r3, out_np_ptr=r4) -> r0 (Pat*)
+;   parse_blocks(out_buf=r0, p=r1, inner=r2) -> r0 (next line index)
+
+; ---- Small helpers ----
+
+; sym_is_many(sym=r0) -> r0 (1 if sym->len > 3 and ends with "..."). Preserves s0..s4.
+sym_is_many:
+    begin
+    ld r1, [r0 + SYM_LEN]
+    jle r1, 3, .no
+    ld r2, [r0 + SYM_NAME]
+    add r2, r1
+    sub r2, 3
+    ld1 r3, [r2 + 0]
+    jne r3, '.', .no
+    ld1 r3, [r2 + 1]
+    jne r3, '.', .no
+    ld1 r3, [r2 + 2]
+    jne r3, '.', .no
+    set r0, 1
+    return
+.no:
+    set r0, 0
+    return
+
+; tok_is(tok=r0, kind=r1, sym=r2) -> r0 (1 if tok->k == kind && tok->v == sym). Preserves s0..s4.
+tok_is:
+    begin
+    ld r3, [r0 + TOK_K]
+    jne r3, r1, .no
+    ld r3, [r0 + TOK_V]
+    jne r3, r2, .no
+    set r0, 1
+    return
+.no:
+    set r0, 0
+    return
+
+; find_op(toks=r0, n=r1, op_sym=r2) -> r0 (0..n-1, or -1 if not found). Preserves s0..s4.
+find_op:
+    begin
+    set r3, 0
+.loop:
+    jae r3, r1, .not_found
+    ld r4, [r0 + TOK_K]
+    jne r4, TOK_OP_K, .next
+    ld r4, [r0 + TOK_V]
+    jeq r4, r2, .found
+.next:
+    add r0, TOK_SIZE
+    add r3, 1
+    jmp .loop
+.found:
+    mov r0, r3
+    return
+.not_found:
+    set r0, -1
+    return
+
+; line_count() -> r0 (number of loaded lines in CTX_LINES). Preserves s0..s4.
+line_count:
+    begin
+    ld r0, [ctx + CTX_LINES + BUF_LEN]
+    shr r0, 5                               ; LINE_SIZE == 32
+    return
+
+; line_ptr(idx=r0) -> r0 (Line*). Preserves s0..s4.
+line_ptr:
+    begin
+    shl r0, 5                               ; idx * 32
+    ld r1, [ctx + CTX_LINES + BUF_DATA]
+    add r0, r1
+    return
+
+; line_begins(p=r0, kind=r1, sym=r2) -> r0 (1 if p < nL and L[p].t[0] == (kind, sym)). Preserves s0..s4.
+line_begins:
+    begin
+    ld r3, [ctx + CTX_LINES + BUF_LEN]
+    shr r3, 5
+    jae r0, r3, .no
+    shl r0, 5
+    ld r3, [ctx + CTX_LINES + BUF_DATA]
+    add r3, r0
+    ld r0, [r3 + LINE_TOKS]
+    call tok_is
+    return
+.no:
+    set r0, 0
+    return
+
+; line_at_end(p=r0) -> r0 (1 if p < nL and L[p] is solely `end`). Preserves s0..s4.
+line_at_end:
+    begin
+    ld r3, [ctx + CTX_LINES + BUF_LEN]
+    shr r3, 5
+    jae r0, r3, .no
+    shl r0, 5
+    ld r3, [ctx + CTX_LINES + BUF_DATA]
+    add r3, r0
+    ld r1, [r3 + LINE_N]
+    jne r1, 1, .no
+    ld r0, [r3 + LINE_TOKS]
+    set r1, TOK_ID_K
+    ld r2, [ctx + CTX_KW_END]
+    call tok_is
+    return
+.no:
+    set r0, 0
+    return
+
+; node_add(nodes_buf=r0, node_ptr=r1) – append Node to Buf; marks ghost names. Preserves s0..s4.
+node_add:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    mov s1, r1
+    ; If STMT starting with `ghost NAME`, mark NAME->ghost = 1 (SPEC §5.2)
+    ld r2, [s1 + NODE_K]
+    jne r2, NODE_STMT, .append
+    ld r2, [s1 + NODE_NT]
+    jle r2, 1, .append
+    ld r3, [s1 + NODE_TOKS]
+    ld r4, [r3 + TOK_K]
+    jne r4, TOK_ID_K, .append
+    ld r4, [r3 + TOK_V]
+    ld r5, [ctx + CTX_KW_GHOST]
+    jne r4, r5, .append
+    ld r4, [r3 + TOK_SIZE + TOK_K]
+    jne r4, TOK_ID_K, .append
+    ld r4, [r3 + TOK_SIZE + TOK_V]
+    set r5, 1
+    st [r4 + SYM_GHOST], r5
+.append:
+    mov r0, s0
+    mov r1, s1
+    set r2, NODE_SIZE
+    call buf_put
+    pop s1
+    pop s0
+    return
+
+; ---- Pattern compiler ----
+
+; parse_pattern(toks=r0, n=r1, file=r2, line=r3, out_np_ptr=r4) -> r0 (Pat*). Preserves s0..s4.
+parse_pattern:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    push r4                                 ; save out_np_ptr
+    mov s0, r0                              ; s0 = toks
+    mov s1, r1                              ; s1 = n
+
+    ; Must begin with an identifier
+    jeq s1, 0, .bad_head
+    ld r0, [s0 + TOK_K]
+    jeq r0, TOK_ID_K, .head_ok
+.bad_head:
+    mov r0, r2
+    mov r1, r3
+    lea r2, str_rule_word
+    call die_msg
+.head_ok:
+    ; Allocate n * PAT_SIZE on permanent arena
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    mov r1, s1
+    mul r1, PAT_SIZE
+    call arena_alloc
+    mov s2, r0                              ; s2 = Pat* base
+    mov s3, r0                              ; s3 = write cursor
+
+    ; pat[0] = literal head token
+    set r0, 1
+    st [s3 + PAT_LIT], r0
+    mov r0, s3
+    add r0, PAT_TOK
+    mov r1, s0
+    set r2, TOK_SIZE
+    call mem_copy
+    add s3, PAT_SIZE
+    set s4, 1                               ; s4 = np (pattern count)
+
+    set r5, 1                               ; r5 = i (token index)
+.loop:
+    jae r5, s1, .done
+    mov r6, r5
+    mul r6, TOK_SIZE
+    add r6, s0                              ; r6 = &toks[i]
+    ld r0, [r6 + TOK_K]
+    jeq r0, TOK_ID_K, .cap
+    jeq r0, TOK_STR_K, .str_lit
+
+    ; Literal non-ID, non-STR token
+    set r0, 1
+    st [s3 + PAT_LIT], r0
+    push r5
+    mov r0, s3
+    add r0, PAT_TOK
+    mov r1, r6
+    set r2, TOK_SIZE
+    call mem_copy
+    pop r5
+    add s3, PAT_SIZE
+    add s4, 1
+    add r5, 1
+    jmp .loop
+
+.str_lit:
+    ; "word" matches that word literally as an ID token
+    push r5
+    ld r0, [r6 + TOK_V]
+    ld r1, [r6 + TOK_N]
+    call sym_intern
+    pop r5
+    set r1, 1
+    st [s3 + PAT_LIT], r1
+    set r1, TOK_ID_K
+    st [s3 + PAT_TOK + TOK_K], r1
+    st [s3 + PAT_TOK + TOK_V], r0
+    add s3, PAT_SIZE
+    add s4, 1
+    add r5, 1
+    jmp .loop
+
+.cap:
+    ; Capture: x or x:CLASS
+    set r0, 0
+    st [s3 + PAT_LIT], r0
+    push r5
+    push r6
+    mov r0, s3
+    add r0, PAT_TOK
+    mov r1, r6
+    set r2, TOK_SIZE
+    call mem_copy
+    pop r6
+    pop r5
+    ld r0, [r6 + TOK_V]
+    st [s3 + PAT_CAP], r0
+    ; Check i + 2 < n && toks[i+1] == OP ":" && toks[i+2].k == ID
+    mov r1, r5
+    add r1, 2
+    jae r1, s1, .cap_done
+    mov r2, r6
+    add r2, TOK_SIZE                        ; &toks[i+1]
+    ld r3, [r2 + TOK_K]
+    jne r3, TOK_OP_K, .cap_done
+    ld r3, [r2 + TOK_V]
+    ld r4, [ctx + CTX_OP_COLON]
+    jne r3, r4, .cap_done
+    add r2, TOK_SIZE                        ; &toks[i+2]
+    ld r3, [r2 + TOK_K]
+    jne r3, TOK_ID_K, .cap_done
+    ld r3, [r2 + TOK_V]
+    st [s3 + PAT_CLS], r3
+    add r5, 2
+.cap_done:
+    add s3, PAT_SIZE
+    add s4, 1
+    add r5, 1
+    jmp .loop
+
+.done:
+    pop r4                                  ; out_np_ptr
+    st [r4 + 0], s4
+    mov r0, s2
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; make_label_pat(id_tok=r0, col_tok=r1) -> r0 (Pat* of length 2: cap id + lit ':'). Preserves s0..s4.
+make_label_pat:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r0
+    mov s1, r1
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, PAT_SIZE
+    shl r1, 1                               ; 2 * PAT_SIZE
+    call arena_alloc
+    mov s2, r0
+    ; pat[0] = capture id_tok
+    mov r0, s2
+    add r0, PAT_TOK
+    mov r1, s0
+    set r2, TOK_SIZE
+    call mem_copy
+    ld r0, [s0 + TOK_V]
+    st [s2 + PAT_CAP], r0
+    ; pat[1] = literal ':'
+    set r0, 1
+    st [s2 + PAT_SIZE + PAT_LIT], r0
+    mov r0, s2
+    add r0, PAT_SIZE
+    add r0, PAT_TOK
+    mov r1, s1
+    set r2, TOK_SIZE
+    call mem_copy
+    mov r0, s2
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- Recursive block parser ----
+
+; parse_blocks(out_buf=r0, p=r1, inner=r2) -> r0 (next line index). Preserves s0..s4.
+parse_blocks:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; s0 = out_buf (Buf* of Node)
+    mov s1, r1                              ; s1 = current line index p
+    mov s2, r2                              ; s2 = inner flag (0 or 1)
+
+.loop:
+    call line_count
+    jae s1, r0, .ret_p
+    mov r0, s1
+    call line_ptr
+    mov s3, r0                              ; s3 = &L[p]
+    ld s4, [s3 + LINE_TOKS]                 ; s4 = L[p].t (Tok*)
+
+    ; If inner and first token is `end`, `else`, or `|`: return p
+    jeq s2, 0, .not_stop
+    ld r0, [s4 + TOK_K]
+    ld r1, [s4 + TOK_V]
+    jne r0, TOK_ID_K, .chk_bar
+    ld r2, [ctx + CTX_KW_END]
+    jeq r1, r2, .ret_p
+    ld r2, [ctx + CTX_KW_ELSE]
+    jeq r1, r2, .ret_p
+    jmp .not_stop
+.chk_bar:
+    jne r0, TOK_OP_K, .not_stop
+    ld r2, [ctx + CTX_OP_BAR]
+    jeq r1, r2, .ret_p
+
+.not_stop:
+    ld r0, [s4 + TOK_K]
+    jne r0, TOK_ID_K, .plain_stmt
+    ld r1, [s4 + TOK_V]
+    ld r2, [ctx + CTX_KW_IF]
+    jeq r1, r2, .do_if
+    ld r2, [ctx + CTX_KW_RULE]
+    jeq r1, r2, .do_rule
+    ld r2, [ctx + CTX_KW_END]
+    jeq r1, r2, .stray_end
+    ld r2, [ctx + CTX_KW_ELSE]
+    jeq r1, r2, .stray_else
+
+.plain_stmt:
+    ; Allocate temporary Node on permanent arena? Better: build in arena P (or stack-safe arena P)
+    ; Actually node_add copies NODE_SIZE bytes into s0's Buf, so allocate 96 bytes from arena S or P.
+    ; Use arena P? No, wipe isn't active during parse; allocate from arena S (reused after parse)!
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, NODE_SIZE
+    call arena_alloc
+    mov r3, r0
+    set r1, NODE_STMT
+    st [r3 + NODE_K], r1
+    st [r3 + NODE_TOKS], s4
+    ld r1, [s3 + LINE_N]
+    st [r3 + NODE_NT], r1
+    ld r1, [s3 + LINE_FILE]
+    st [r3 + NODE_FILE], r1
+    ld r1, [s3 + LINE_NUM]
+    st [r3 + NODE_LINE], r1
+    mov r0, s0
+    mov r1, r3
+    call node_add
+    add s1, 1
+    jmp .loop
+
+.stray_end:
+    ld r0, [s3 + LINE_FILE]
+    ld r1, [s3 + LINE_NUM]
+    lea r2, str_stray_end
+    call die_msg
+.stray_else:
+    ld r0, [s3 + LINE_FILE]
+    ld r1, [s3 + LINE_NUM]
+    lea r2, str_stray_else
+    call die_msg
+
+; ---- `if` block ----
+.do_if:
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, NODE_SIZE
+    call arena_alloc
+    push r0                                 ; save Node* n on stack
+    set r1, NODE_IF
+    st [r0 + NODE_K], r1
+    mov r1, s4
+    add r1, TOK_SIZE                        ; cut(t, 1, t.n)
+    st [r0 + NODE_TOKS], r1
+    ld r1, [s3 + LINE_N]
+    sub r1, 1
+    st [r0 + NODE_NT], r1
+    ld r1, [s3 + LINE_FILE]
+    st [r0 + NODE_FILE], r1
+    ld r1, [s3 + LINE_NUM]
+    st [r0 + NODE_LINE], r1
+
+    ; Parse `then` branch into n->a
+    add r0, NODE_A
+    mov r1, s1
+    add r1, 1
+    set r2, 1
+    call parse_blocks
+    mov s1, r0
+
+    ; Optional `else` branch into n->b
+    mov r0, s1
+    set r1, TOK_ID_K
+    ld r2, [ctx + CTX_KW_ELSE]
+    call line_begins
+    jeq r0, 0, .if_end
+    pop r3                                  ; peek Node* n
+    push r3
+    mov r0, r3
+    add r0, NODE_B
+    mov r1, s1
+    add r1, 1
+    set r2, 1
+    call parse_blocks
+    mov s1, r0
+
+.if_end:
+    mov r0, s1
+    call line_at_end
+    jne r0, 0, .if_ok
+    pop r3
+    ld r0, [r3 + NODE_FILE]
+    ld r1, [r3 + NODE_LINE]
+    lea r2, str_no_end
+    call die_msg
+.if_ok:
+    add s1, 1
+    pop r1                                  ; Node* n
+    mov r0, s0
+    call node_add
+    jmp .loop
+
+; ---- `rule` or `shape` ----
+.do_rule:
+    ld r0, [s3 + LINE_N]
+    jeq r0, 1, .do_shape
+
+    ; Check for `=>` on the `rule` line
+    mov r0, s4
+    ld r1, [s3 + LINE_N]
+    ld r2, [ctx + CTX_OP_ARROW]
+    call find_op
+    jge r0, 0, .do_rule_one
+
+    ; Multi-line rule
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, RULE_SIZE
+    call arena_alloc
+    push r0                                 ; stack: [Rule*]
+    push s3                                 ; stack: [Rule*, Line*]
+
+    ; Compile pattern: cut(t, 1, t.n)
+    mov r0, s4
+    add r0, TOK_SIZE
+    ld r1, [s3 + LINE_N]
+    sub r1, 1
+    ld r2, [s3 + LINE_FILE]
+    ld r3, [s3 + LINE_NUM]
+    mov r4, ctx
+    add r4, 200                             ; temp np
+    call parse_pattern
+    pop s3                                  ; restore Line*
+    pop r5                                  ; Rule*
+    st [r5 + RULE_PAT], r0
+    ld r1, [ctx + 200]
+    st [r5 + RULE_NP], r1
+    push r5                                 ; stack: [Rule*]
+    push s3                                 ; stack: [Rule*, Line*]
+    add s1, 1                               ; p++
+
+    ; Count `|` lines up to `end` (upper bound on arms)
+    set r6, 0                               ; cap = 0
+    mov r5, s1                              ; q = p
+.cnt_arms:
+    call line_count
+    jae r5, r0, .cnt_done
+    mov r0, r5
+    call line_at_end
+    jne r0, 0, .cnt_done
+    mov r0, r5
+    set r1, TOK_OP_K
+    ld r2, [ctx + CTX_OP_BAR]
+    call line_begins
+    add r6, r0
+    add r5, 1
+    jmp .cnt_arms
+.cnt_done:
+    add r6, 1
+    mul r6, ARM_SIZE
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    mov r1, r6
+    call arena_alloc
+    pop s3                                  ; Line*
+    pop r5                                  ; Rule*
+    st [r5 + RULE_ARMS], r0
+    push r5                                 ; stack: [Rule*]
+    push s3                                 ; stack: [Rule*, Line*]
+
+    ; Does body start with `|`?
+    mov r0, s1
+    set r1, TOK_OP_K
+    ld r2, [ctx + CTX_OP_BAR]
+    call line_begins
+    jne r0, 0, .parse_bars
+
+    ; Single unguarded multi-line arm
+    pop s3
+    pop r5
+    set r1, 1
+    st [r5 + RULE_NA], r1
+    push r5
+    push s3
+    ld r0, [r5 + RULE_ARMS]
+    add r0, ARM_BODY
+    mov r1, s1
+    set r2, 1
+    call parse_blocks
+    mov s1, r0
+    jmp .rule_end
+
+.parse_bars:
+    mov r0, s1
+    set r1, TOK_OP_K
+    ld r2, [ctx + CTX_OP_BAR]
+    call line_begins
+    jeq r0, 0, .rule_end
+
+    ; Get Arm* m = &r->arms[r->na++]
+    pop s3
+    pop r5
+    ld r6, [r5 + RULE_NA]
+    mov r0, r6
+    add r6, 1
+    st [r5 + RULE_NA], r6
+    mul r0, ARM_SIZE
+    ld r1, [r5 + RULE_ARMS]
+    add r6, 0                               ; keep r5/s3 saved
+    add r0, r1                              ; r0 = Arm* m
+    push r5
+    push s3
+    push r0                                 ; stack: [Rule*, Line*, Arm*]
+
+    ; Inspect L[p] for `=>`
+    mov r0, s1
+    call line_ptr
+    mov r5, r0                              ; r5 = &L[p]
+    ld r0, [r5 + LINE_TOKS]
+    ld r1, [r5 + LINE_N]
+    ld r2, [ctx + CTX_OP_ARROW]
+    call find_op
+    jge r0, 0, .bar_inline
+
+    ; Multi-line arm: guard = cut(x, 1, x.n), body = parse_blocks(..., p+1, 1)
+    pop r6                                  ; Arm* m
+    ld r1, [r5 + LINE_TOKS]
+    add r1, TOK_SIZE
+    st [r6 + ARM_GTOKS], r1
+    ld r1, [r5 + LINE_N]
+    sub r1, 1
+    st [r6 + ARM_GN], r1
+    mov r0, r6
+    add r0, ARM_BODY
+    mov r1, s1
+    add r1, 1
+    set r2, 1
+    call parse_blocks
+    mov s1, r0
+    jmp .parse_bars
+
+.bar_inline:
+    ; One-line arm: guard = cut(x, 1, b), body = single STMT cut(x, b+1, x.n)
+    mov r4, r0                              ; r4 = b (index of =>)
+    pop r6                                  ; Arm* m
+    ld r1, [r5 + LINE_TOKS]
+    add r1, TOK_SIZE
+    st [r6 + ARM_GTOKS], r1
+    mov r2, r4
+    sub r2, 1
+    st [r6 + ARM_GN], r2
+
+    ; Build 1-statement Node on arena S and append to m->body
+    push r4
+    push r5
+    push r6
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, NODE_SIZE
+    call arena_alloc
+    pop r6
+    pop r5
+    pop r4
+    set r1, NODE_STMT
+    st [r0 + NODE_K], r1
+    mov r2, r4
+    add r2, 1                               ; b + 1
+    mul r2, TOK_SIZE
+    ld r3, [r5 + LINE_TOKS]
+    add r3, r2
+    st [r0 + NODE_TOKS], r3
+    ld r3, [r5 + LINE_N]
+    sub r3, r4
+    sub r3, 1
+    st [r0 + NODE_NT], r3
+    ld r3, [r5 + LINE_FILE]
+    st [r0 + NODE_FILE], r3
+    ld r3, [r5 + LINE_NUM]
+    st [r0 + NODE_LINE], r3
+    mov r1, r0
+    mov r0, r6
+    add r0, ARM_BODY
+    call node_add
+    add s1, 1
+    jmp .parse_bars
+
+.rule_end:
+    mov r0, s1
+    call line_at_end
+    jne r0, 0, .rule_ok
+    pop s3
+    pop r5
+    ld r0, [s3 + LINE_FILE]
+    ld r1, [s3 + LINE_NUM]
+    lea r2, str_no_end
+    call die_msg
+.rule_ok:
+    add s1, 1
+    pop s3                                  ; Line*
+    pop r5                                  ; Rule*
+    jmp .emit_rule_node
+
+.do_rule_one:
+    ; One-line rule: `rule PAT => STMT`, r0 = index of `=>`
+    push r0                                 ; stack: [a]
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, RULE_SIZE
+    call arena_alloc
+    mov r5, r0                              ; Rule*
+    pop r4                                  ; a
+    push r5                                 ; stack: [Rule*]
+    push r4                                 ; stack: [Rule*, a]
+
+    ; pattern(cut(t, 1, a))
+    mov r0, s4
+    add r0, TOK_SIZE
+    mov r1, r4
+    sub r1, 1
+    ld r2, [s3 + LINE_FILE]
+    ld r3, [s3 + LINE_NUM]
+    mov r4, ctx
+    add r4, 200
+    call parse_pattern
+    pop r4
+    pop r5
+    st [r5 + RULE_PAT], r0
+    ld r1, [ctx + 200]
+    st [r5 + RULE_NP], r1
+    push r5
+    push r4
+
+    ; Allocate 1 Arm
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, ARM_SIZE
+    call arena_alloc
+    pop r4
+    pop r5
+    st [r5 + RULE_ARMS], r0
+    set r1, 1
+    st [r5 + RULE_NA], r1
+    push r5
+    push r0                                 ; stack: [Rule*, Arm*]
+    push r4                                 ; stack: [Rule*, Arm*, a]
+
+    ; Build 1-statement body Node
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, NODE_SIZE
+    call arena_alloc
+    pop r4                                  ; a
+    pop r6                                  ; Arm*
+    set r1, NODE_STMT
+    st [r0 + NODE_K], r1
+    mov r2, r4
+    add r2, 1
+    mul r2, TOK_SIZE
+    add r2, s4
+    st [r0 + NODE_TOKS], r2
+    ld r2, [s3 + LINE_N]
+    sub r2, r4
+    sub r2, 1
+    st [r0 + NODE_NT], r2
+    ld r2, [s3 + LINE_FILE]
+    st [r0 + NODE_FILE], r2
+    ld r2, [s3 + LINE_NUM]
+    st [r0 + NODE_LINE], r2
+    mov r1, r0
+    mov r0, r6
+    add r0, ARM_BODY
+    call node_add
+    add s1, 1
+    pop r5                                  ; Rule*
+
+.emit_rule_node:
+    push r5
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, NODE_SIZE
+    call arena_alloc
+    pop r5
+    set r1, NODE_RULE
+    st [r0 + NODE_K], r1
+    st [r0 + NODE_PTR], r5
+    ld r1, [s3 + LINE_FILE]
+    st [r0 + NODE_FILE], r1
+    ld r1, [s3 + LINE_NUM]
+    st [r0 + NODE_LINE], r1
+    mov r1, r0
+    mov r0, s0
+    call node_add
+    jmp .loop
+
+; ---- Multi-statement Shape (SPEC §5.1) ----
+.do_shape:
+    ; Scan q = p + 1 until line begins with `=>`
+    mov r5, s1
+    add r5, 1
+.find_sh_arrow:
+    call line_count
+    jae r5, r0, .no_sh_arrow
+    mov r0, r5
+    set r1, TOK_OP_K
+    ld r2, [ctx + CTX_OP_ARROW]
+    call line_begins
+    jne r0, 0, .got_sh_arrow
+    add r5, 1
+    jmp .find_sh_arrow
+.no_sh_arrow:
+    ld r0, [s3 + LINE_FILE]
+    ld r1, [s3 + LINE_NUM]
+    lea r2, str_sh_no_arrow
+    call die_msg
+
+.got_sh_arrow:
+    ; r5 = q (line index of `=>`)
+    push r5                                 ; stack: [q]
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, SH_SIZE
+    call arena_alloc
+    mov r6, r0                              ; r6 = Shape*
+    pop r5                                  ; q
+    mov r1, r5
+    sub r1, s1
+    sub r1, 1                               ; raw = q - p - 1
+    push r5                                 ; stack: [q]
+    push r6                                 ; stack: [q, Shape*]
+    push r1                                 ; stack: [q, Shape*, raw]
+    add r1, 1
+    mul r1, SL_SIZE
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    call arena_alloc
+    pop r2                                  ; raw
+    pop r6                                  ; Shape*
+    st [r6 + SH_LINES], r0
+    push r6                                 ; stack: [q, Shape*]
+    push s3                                 ; stack: [q, Shape*, rule_Line*]
+    push s1                                 ; stack: [q, Shape*, rule_Line*, p]
+    push r2                                 ; stack: [q, Shape*, rule_Line*, p, raw]
+
+    ; Loop i = 0..raw-1 over shape pattern lines
+    set s4, 0                               ; s4 = i
+.sh_loop:
+    pop r2                                  ; raw
+    push r2
+    jae s4, r2, .sh_lines_done
+    ; Get L[p + 1 + i]
+    pop r2
+    pop r3                                  ; p
+    push r3
+    push r2
+    mov r0, r3
+    add r0, 1
+    add r0, s4
+    call line_ptr
+    mov r5, r0                              ; r5 = &L[p+1+i]
+    ; Peek Shape* from stack (3rd from top: [q, Shape*, rule_Line*, p, raw])
+    ; Keep Shape* in s3 during loop! Let's pop/push cleanly.
+    pop r2                                  ; raw
+    pop r3                                  ; p
+    pop r4                                  ; rule_Line*
+    pop r6                                  ; Shape*
+    push r6
+    push r4
+    push r3
+    push r2
+    ; Compute l = &s->l[s->nl], pv = s->nl ? l - SL_SIZE : 0
+    ld r0, [r6 + SH_NL]
+    mul r0, SL_SIZE
+    ld r1, [r6 + SH_LINES]
+    add r1, r0                              ; r1 = SLine* l
+    ; Check x.t[0]
+    ld r2, [r5 + LINE_TOKS]                 ; r2 = x.t
+    ld r3, [r2 + TOK_K]
+    jne r3, TOK_ID_K, .sh_chk_bang
+    push r1
+    push r2
+    push r5
+    push r6
+    ld r0, [r2 + TOK_V]
+    call sym_is_many
+    pop r6
+    pop r5
+    pop r2
+    pop r1
+    jeq r0, 0, .sh_chk_lab
+
+    ; Open run or gap: `NAME...` or `NAME... MIN, MAX`
+    ld r0, [r2 + TOK_V]
+    st [r1 + SL_MANY], r0
+    set r0, -1
+    st [r1 + SL_HI], r0
+    ld r3, [r5 + LINE_N]
+    jeq r3, 1, .sh_chk_adj
+    jne r3, 4, .sh_bad_gap
+    ; Check tok[1]=NUM, tok[2]=OP ",", tok[3]=NUM, 0 <= min <= max
+    ld r0, [r2 + TOK_SIZE + TOK_K]
+    jne r0, TOK_NUM_K, .sh_bad_gap
+    ld r0, [r2 + 2*TOK_SIZE + TOK_K]
+    jne r0, TOK_OP_K, .sh_bad_gap
+    ld r0, [r2 + 2*TOK_SIZE + TOK_V]
+    ld r4, [ctx + CTX_OP_COMMA]
+    jne r0, r4, .sh_bad_gap
+    ld r0, [r2 + 3*TOK_SIZE + TOK_K]
+    jne r0, TOK_NUM_K, .sh_bad_gap
+    ld r3, [r2 + TOK_SIZE + TOK_V]          ; min
+    ld r4, [r2 + 3*TOK_SIZE + TOK_V]        ; max
+    jlt r3, 0, .sh_bad_gap
+    jgt r3, r4, .sh_bad_gap
+    set r0, 16777216                        ; 1 << 24 cap
+    jle r4, r0, .sh_gap_ok
+    mov r4, r0
+.sh_gap_ok:
+    st [r1 + SL_LO], r3
+    st [r1 + SL_HI], r4
+    jmp .sh_chk_adj
+.sh_bad_gap:
+    ld r0, [r5 + LINE_FILE]
+    ld r1, [r5 + LINE_NUM]
+    lea r2, str_bad_gap
+    call die_msg
+
+.sh_chk_bang:
+    ; Check `! ...` forbid after a gap
+    jne r3, TOK_OP_K, .sh_pat
+    ld r0, [r2 + TOK_V]
+    ld r4, [ctx + CTX_OP_BANG]
+    jne r0, r4, .sh_pat
+    ; Require pv != 0 && pv->many != 0 && pv->hi >= 0
+    ld r0, [r6 + SH_NL]
+    jeq r0, 0, .sh_bad_bang
+    mov r3, r1
+    sub r3, SL_SIZE                         ; r3 = pv
+    ld r0, [r3 + SL_MANY]
+    jeq r0, 0, .sh_bad_bang
+    ld r0, [r3 + SL_HI]
+    jlt r0, 0, .sh_bad_bang
+
+    ; Allocate Not and prepend to pv->nots
+    push r2
+    push r3
+    push r5
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, NOT_SIZE
+    call arena_alloc
+    pop r5
+    pop r3
+    pop r2
+    ld r4, [r3 + SL_NOTS]
+    st [r0 + NOT_NEXT], r4
+    st [r3 + SL_NOTS], r0
+    mov r6, r0                              ; r6 = Not* q
+
+    ; Form 1: `! has x` (n == 3, t[1] == ID has, t[2] == ID)
+    ld r4, [r5 + LINE_N]
+    jne r4, 3, .bang_pat
+    ld r0, [r2 + TOK_SIZE + TOK_K]
+    jne r0, TOK_ID_K, .bang_pat
+    ld r0, [r2 + TOK_SIZE + TOK_V]
+    ld r1, [ctx + CTX_KW_HAS]
+    jne r0, r1, .bang_chk_lab
+    ld r0, [r2 + 2*TOK_SIZE + TOK_K]
+    jne r0, TOK_ID_K, .bang_pat
+    ld r0, [r2 + 2*TOK_SIZE + TOK_V]
+    st [r6 + NOT_HAS], r0
+    add s4, 1
+    jmp .sh_loop
+
+.bang_chk_lab:
+    ; Form 2: `! l:` (n == 3, t[1] == ID, t[2] == OP :)
+    ld r0, [r2 + 2*TOK_SIZE + TOK_K]
+    jne r0, TOK_OP_K, .bang_pat
+    ld r0, [r2 + 2*TOK_SIZE + TOK_V]
+    ld r1, [ctx + CTX_OP_COLON]
+    jne r0, r1, .bang_pat
+    push r6
+    mov r0, r2
+    add r0, TOK_SIZE
+    mov r1, r2
+    add r1, 2*TOK_SIZE
+    call make_label_pat
+    pop r6
+    st [r6 + NOT_PAT], r0
+    set r0, 2
+    st [r6 + NOT_NP], r0
+    add s4, 1
+    jmp .sh_loop
+
+.bang_pat:
+    ; Form 3: `! PATTERN`
+    push r6
+    mov r0, r2
+    add r0, TOK_SIZE
+    ld r1, [r5 + LINE_N]
+    sub r1, 1
+    ld r2, [r5 + LINE_FILE]
+    ld r3, [r5 + LINE_NUM]
+    mov r4, ctx
+    add r4, 200
+    call parse_pattern
+    pop r6
+    st [r6 + NOT_PAT], r0
+    ld r0, [ctx + 200]
+    st [r6 + NOT_NP], r0
+    add s4, 1
+    jmp .sh_loop
+
+.sh_bad_bang:
+    ld r0, [r5 + LINE_FILE]
+    ld r1, [r5 + LINE_NUM]
+    lea r2, str_bang_gap
+    call die_msg
+
+.sh_chk_lab:
+    ; Label pattern `x:` (n == 2, t[0] == ID, t[1] == OP :)
+    ld r3, [r5 + LINE_N]
+    jne r3, 2, .sh_pat
+    ld r0, [r2 + TOK_SIZE + TOK_K]
+    jne r0, TOK_OP_K, .sh_pat
+    ld r0, [r2 + TOK_SIZE + TOK_V]
+    ld r4, [ctx + CTX_OP_COLON]
+    jne r0, r4, .sh_pat
+    push r1
+    push r5
+    push r6
+    mov r0, r2
+    mov r1, r2
+    add r1, TOK_SIZE
+    call make_label_pat
+    pop r6
+    pop r5
+    pop r1
+    st [r1 + SL_PAT], r0
+    set r0, 2
+    st [r1 + SL_NP], r0
+    jmp .sh_chk_adj
+
+.sh_pat:
+    push r1
+    push r5
+    push r6
+    mov r0, r2
+    ld r1, [r5 + LINE_N]
+    ld r2, [r5 + LINE_FILE]
+    ld r3, [r5 + LINE_NUM]
+    mov r4, ctx
+    add r4, 200
+    call parse_pattern
+    pop r6
+    pop r5
+    pop r1
+    st [r1 + SL_PAT], r0
+    ld r0, [ctx + 200]
+    st [r1 + SL_NP], r0
+
+.sh_chk_adj:
+    ; Two open runs in a row is an error
+    ld r0, [r6 + SH_NL]
+    jeq r0, 0, .sh_inc
+    ld r2, [r1 + SL_MANY]
+    jeq r2, 0, .sh_inc
+    mov r3, r1
+    sub r3, SL_SIZE
+    ld r2, [r3 + SL_MANY]
+    jeq r2, 0, .sh_inc
+    ld r0, [r5 + LINE_FILE]
+    ld r1, [r5 + LINE_NUM]
+    lea r2, str_two_runs
+    call die_msg
+.sh_inc:
+    add r0, 1
+    st [r6 + SH_NL], r0
+    add s4, 1
+    jmp .sh_loop
+
+.sh_lines_done:
+    pop r2                                  ; discard raw
+    pop s1                                  ; restore p
+    pop s3                                  ; restore rule_Line*
+    pop r6                                  ; Shape*
+    pop r5                                  ; q (line index of `=>`)
+
+    ; Must begin and end with a statement pattern (not a run)
+    ld r0, [r6 + SH_NL]
+    jeq r0, 0, .sh_bad_ends
+    ld r1, [r6 + SH_LINES]
+    ld r2, [r1 + SL_MANY]
+    jne r2, 0, .sh_bad_ends
+    sub r0, 1
+    mul r0, SL_SIZE
+    add r1, r0
+    ld r2, [r1 + SL_MANY]
+    jeq r2, 0, .sh_ends_ok
+.sh_bad_ends:
+    ld r0, [s3 + LINE_FILE]
+    ld r1, [s3 + LINE_NUM]
+    lea r2, str_sh_ends
+    call die_msg
+.sh_ends_ok:
+    ; Optional `=> if E` guard on line q
+    push r5
+    push r6
+    mov r0, r5
+    call line_ptr
+    pop r6
+    pop r5
+    ld r1, [r0 + LINE_N]
+    jle r1, 1, .sh_body
+    ld r2, [r0 + LINE_TOKS]
+    ld r3, [r2 + TOK_SIZE + TOK_K]
+    jne r3, TOK_ID_K, .sh_bad_guard
+    ld r3, [r2 + TOK_SIZE + TOK_V]
+    ld r4, [ctx + CTX_KW_IF]
+    jne r3, r4, .sh_bad_guard
+    add r2, 2*TOK_SIZE
+    st [r6 + SH_GTOKS], r2
+    sub r1, 2
+    st [r6 + SH_GN], r1
+    jmp .sh_body
+.sh_bad_guard:
+    ld r0, [s3 + LINE_FILE]
+    ld r1, [s3 + LINE_NUM]
+    lea r2, str_sh_guard
+    call die_msg
+
+.sh_body:
+    push r6
+    push s3
+    mov r0, r6
+    add r0, SH_BODY
+    mov r1, r5
+    add r1, 1
+    set r2, 1
+    call parse_blocks
+    mov s1, r0
+    mov r0, s1
+    call line_at_end
+    jne r0, 0, .sh_ok
+    pop s3
+    pop r6
+    ld r0, [s3 + LINE_FILE]
+    ld r1, [s3 + LINE_NUM]
+    lea r2, str_no_end
+    call die_msg
+.sh_ok:
+    add s1, 1
+    pop s3
+    pop r6
+    push r6
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, NODE_SIZE
+    call arena_alloc
+    pop r6
+    set r1, NODE_SHAPE
+    st [r0 + NODE_K], r1
+    st [r0 + NODE_PTR], r6
+    ld r1, [s3 + LINE_FILE]
+    st [r0 + NODE_FILE], r1
+    ld r1, [s3 + LINE_NUM]
+    st [r0 + NODE_LINE], r1
+    mov r1, r0
+    mov r0, s0
+    call node_add
+    jmp .loop
+
+.ret_p:
+    mov r0, s1
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- String constants ----
+
+str_rule_word:
+    emit 1, "a rule begins with a word", 0
+str_stray_end:
+    emit 1, "stray end", 0
+str_stray_else:
+    emit 1, "stray else", 0
+str_no_end:
+    emit 1, "block has no end", 0
+str_sh_no_arrow:
+    emit 1, "shape has no =>", 0
+str_bad_gap:
+    emit 1, "a gap is NAME... MIN, MAX", 0
+str_bang_gap:
+    emit 1, "! follows a gap", 0
+str_two_runs:
+    emit 1, "two open runs in a row", 0
+str_sh_ends:
+    emit 1, "a shape begins and ends with a statement", 0
+str_sh_guard:
+    emit 1, "expected => or => if E", 0
+align 4

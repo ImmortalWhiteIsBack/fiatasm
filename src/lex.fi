@@ -92,7 +92,17 @@ die_msg:
 
 ; ---- Symbol table ----
 
-; lex_init() – initialise symbol table and cache `include` and `@` symbols. Preserves s0..s4.
+@says "intern NUL-terminated literal at label and store Sym* at [ctx + slot]"
+rule kw.set slot, lab
+    lea r0, lab
+    call cstr_len
+    mov r1, r0
+    lea r0, lab
+    call sym_intern
+    st [ctx + slot], r0
+end
+
+; lex_init() – initialise symbol table and intern all core keywords/operators. Preserves s0..s4.
 lex_init:
     begin
     mov r0, ctx
@@ -101,14 +111,40 @@ lex_init:
     shl r1, 3                               ; SYMTAB_N * 8 bytes
     call arena_alloc
     st [ctx + CTX_SYMTAB], r0
-    lea r0, str_kw_include
-    set r1, 7
-    call sym_intern
-    st [ctx + CTX_KW_INC], r0
-    lea r0, str_kw_at
-    set r1, 1
-    call sym_intern
-    st [ctx + CTX_KW_AT], r0
+    kw.set CTX_KW_END,    str_kw_end
+    kw.set CTX_KW_ELSE,   str_kw_else
+    kw.set CTX_KW_IF,     str_kw_if
+    kw.set CTX_KW_RULE,   str_kw_rule
+    kw.set CTX_KW_LET,    str_kw_let
+    kw.set CTX_KW_EMIT,   str_kw_emit
+    kw.set CTX_KW_FILL,   str_kw_fill
+    kw.set CTX_KW_ORG,    str_kw_org
+    kw.set CTX_KW_ASSERT, str_kw_assert
+    kw.set CTX_KW_GHOST,  str_kw_ghost
+    kw.set CTX_KW_NEXT,   str_kw_next
+    kw.set CTX_KW_INC,    str_kw_include
+    kw.set CTX_KW_KNOWN,  str_kw_known
+    kw.set CTX_KW_HAS,    str_kw_has
+    kw.set CTX_KW_LAST,   str_kw_last
+    kw.set CTX_KW_FITS,   str_kw_fits
+    kw.set CTX_KW_LEN,    str_kw_len
+    kw.set CTX_KW_FILE,   str_kw_file
+    kw.set CTX_KW_ARG,    str_kw_arg
+    kw.set CTX_OP_ARROW,  str_op_arrow
+    kw.set CTX_OP_BAR,    str_op_bar
+    kw.set CTX_OP_COLON,  str_op_colon
+    kw.set CTX_OP_COMMA,  str_op_comma
+    kw.set CTX_OP_LB,     str_op_lb
+    kw.set CTX_OP_RB,     str_op_rb
+    kw.set CTX_OP_LP,     str_op_lp
+    kw.set CTX_OP_RP,     str_op_rp
+    kw.set CTX_OP_DOLLAR, str_op_dollar
+    kw.set CTX_OP_EQ,     str_op_eq
+    kw.set CTX_OP_Q,      str_op_q
+    kw.set CTX_KW_AT,     str_kw_at
+    kw.set CTX_OP_MINUS,  str_op_minus
+    kw.set CTX_OP_TILDE,  str_op_tilde
+    kw.set CTX_OP_BANG,   str_op_bang
     return
 
 ; sym_intern(ptr=r0, len=r1) -> r0 (Sym*). Preserves s0..s4.
@@ -740,10 +776,74 @@ str_colon_sp:
     emit 1, ": ", 0
 str_nl:
     emit 1, 10, 0
+str_kw_end:
+    emit 1, "end", 0
+str_kw_else:
+    emit 1, "else", 0
+str_kw_if:
+    emit 1, "if", 0
+str_kw_rule:
+    emit 1, "rule", 0
+str_kw_let:
+    emit 1, "let", 0
+str_kw_emit:
+    emit 1, "emit", 0
+str_kw_fill:
+    emit 1, "fill", 0
+str_kw_org:
+    emit 1, "org", 0
+str_kw_assert:
+    emit 1, "assert", 0
+str_kw_ghost:
+    emit 1, "ghost", 0
+str_kw_next:
+    emit 1, "next", 0
 str_kw_include:
     emit 1, "include", 0
+str_kw_known:
+    emit 1, "known", 0
+str_kw_has:
+    emit 1, "has", 0
+str_kw_last:
+    emit 1, "last", 0
+str_kw_fits:
+    emit 1, "fits", 0
+str_kw_len:
+    emit 1, "len", 0
+str_kw_file:
+    emit 1, "file", 0
+str_kw_arg:
+    emit 1, "arg", 0
+str_op_arrow:
+    emit 1, "=>", 0
+str_op_bar:
+    emit 1, "|", 0
+str_op_colon:
+    emit 1, ":", 0
+str_op_comma:
+    emit 1, ",", 0
+str_op_lb:
+    emit 1, "[", 0
+str_op_rb:
+    emit 1, "]", 0
+str_op_lp:
+    emit 1, "(", 0
+str_op_rp:
+    emit 1, ")", 0
+str_op_dollar:
+    emit 1, "$", 0
+str_op_eq:
+    emit 1, "=", 0
+str_op_q:
+    emit 1, "?", 0
 str_kw_at:
     emit 1, "@", 0
+str_op_minus:
+    emit 1, "-", 0
+str_op_tilde:
+    emit 1, "~", 0
+str_op_bang:
+    emit 1, "!", 0
 str_ops1:
     emit 1, "-+*/%&|^~!<>=()[],:$@#{}?", 0
 str_bad_char:
