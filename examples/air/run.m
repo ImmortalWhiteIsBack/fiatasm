@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -25,11 +26,20 @@ static const float b[] = {12.0f, 1.5f, -6.0f, 0.25f};
 static const float alpha[] = {2.0f};
 static const float sum[] = {13.0f, -1.0f, 3.0f, 0.75f};
 static const float scaled_sum[] = {14.0f, -3.5f, 12.0f, 1.25f};
+static const uint32_t pixels[] = {0, 127, 128, 240, 0x80000000};
+static const uint32_t length = sizeof pixels / sizeof pixels[0];
+static const uint32_t untouched = 0xdeadbeef;
+static const uint32_t initial[] = {
+    untouched, untouched, untouched, untouched, untouched, untouched, untouched, untouched,
+};
+static const uint32_t thresholded[] = {0, 0, 255, 255, 255, untouched, untouched, untouched};
 
 static const Example examples[] = {
     {"vector_add", {{a, sizeof a}, {b, sizeof b}}, 2, NULL, sum, sizeof sum, 4},
     {"axpy", {{a, sizeof a}, {b, sizeof b}, {alpha, sizeof alpha}},
      3, NULL, scaled_sum, sizeof scaled_sum, 4},
+    {"threshold", {{pixels, sizeof pixels}, {&length, sizeof length}},
+     2, initial, thresholded, sizeof thresholded, sizeof thresholded / sizeof thresholded[0]},
 };
 
 int main(int argc, char **argv) {

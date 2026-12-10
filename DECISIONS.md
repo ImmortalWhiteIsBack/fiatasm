@@ -2,6 +2,7 @@
 
 Newest first. Date, what, why, what would change it.
 
+- 2026-12-10. Give AIR structured forward guards with a shared void exit (`#39`). This lets kernels bounds-check overdispatch while previously defined SSA values still dominate the continuation. Add explicit blocks and phi values when a kernel needs joins or loops.
 - 2026-12-10. Place REPL compile scratch after the shared context layout and use the cold core in the REPL (`#51`). Each inspection and submission starts from a fresh child, so the persistent memo arena belongs to the resident CLI.
 - 2026-12-10. Enable Darwin feature declarations for the libfiat executable mapping and select cold parsing in the block-dump harness (`#51`). Both gates now build against the memo-enabled core layout.
 - 2026-12-10. Save both overlay loop pointers across `DEV_TRACE` (`#51`). The C ABI lets devices clobber temporary registers. `make search` caught the failure with tracing enabled.
