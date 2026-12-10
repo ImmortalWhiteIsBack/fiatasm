@@ -12,7 +12,7 @@ Subcommands:
 import argparse, json, os, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_FIAT = os.path.join(ROOT, 'build', 'fiat-session')
+DEFAULT_FIAT = os.path.join(ROOT, 'build', 'fiat')
 
 def load_events(path):
     evs = []

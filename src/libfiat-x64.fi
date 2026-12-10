@@ -16,4 +16,6 @@ entry:
     set r0, 0
     c.leave
 
+let HAS_MEMO = 1
 include "main.fi"
+include "memo.fi"

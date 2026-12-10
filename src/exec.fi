@@ -361,6 +361,12 @@ apply_rule:
     mov s0, r0                              ; toks
     mov s1, r1                              ; nt
     ld s2, [s0 + TOK_V]                     ; s2 = head Sym*
+    if HAS_MEMO
+        push r3
+        mov r0, s2
+        call memo_add_rdep
+        pop r3
+    end
 
     ; Starting rule r = first(h); if skip != 0 advance past skip
     mov r0, s2
@@ -515,6 +521,13 @@ apply_rule:
     pop r5                                  ; i
     ld r0, [r2 + VAL_ST]
     jne r0, VAL_INT, .guard_unk
+    if HAS_MEMO
+        ld r0, [r2 + VAL_K]
+        jeq r0, 0, .grd_noabs
+        set r0, 1
+        st [ctx + CTX_MEMO_ABSPOS], r0
+    .grd_noabs:
+    end
     ld r0, [r2 + VAL_V]
     jeq r0, 0, .arm_next                    ; guard false -> next arm
     jmp .arm_take
@@ -538,11 +551,47 @@ apply_rule:
     ; Ratchet: if idx != fl->floor && idx != 0: fl->floor = idx; changed = moved = 1
     jeq r3, 0, .no_ratchet
     ld r0, [r1 + SYM_FLOOR]
-    jeq r3, r0, .no_ratchet
+    jeq r3, r0, .chk_memo_fl
     st [r1 + SYM_FLOOR], r3
     set r0, 1
     st [ctx + CTX_CHANGED], r0
     st [ctx + CTX_MOVED], r0
+    if HAS_MEMO
+        push r1
+        push r2
+        push r3
+        push r4
+        push r5
+        push r6
+        mov r2, r1                          ; fl Sym*
+        ld r0, [ctx + CTX_CELL]
+        mov r1, s4                          ; me suffix
+        call memo_track_cell_floor
+        pop r6
+        pop r5
+        pop r4
+        pop r3
+        pop r2
+        pop r1
+    end
+.chk_memo_fl:
+    if HAS_MEMO
+        push r1
+        push r2
+        push r3
+        push r4
+        push r5
+        push r6
+        mov r0, s4                          ; me suffix
+        mov r1, r3                          ; idx
+        call memo_add_floor
+        pop r6
+        pop r5
+        pop r4
+        pop r3
+        pop r2
+        pop r1
+    end
 .no_ratchet:
     ; Save dyn, count_, under; set dyn = path_sub(me, idx), count_ = 0, under = r
     ld r0, [ctx + CTX_DYN]
@@ -826,18 +875,28 @@ set_ghost:
     ld r0, [s0 + TOK_SIZE + TOK_V]          ; Sym* s
     jeq s3, 0, .store_reg
     ; Ghost memory cell
+    push r0
     push r2
     mov r1, s4
     call gcell_of                           ; r0 = GCell*
     pop r1                                  ; &v
+    push r1
     push r0
     add r0, GC_VAL
     call val_copy
     pop r0
     ld r1, [ctx + CTX_ROUND]
     st [r0 + GC_ROUND], r1
+    pop r3                                  ; &v
+    pop r0                                  ; Sym* s
+    if HAS_MEMO
+        mov r1, s4                          ; ix
+        set r2, 1                           ; is_mem = 1
+        call memo_add_gwrite
+    end
     jmp .done
 .store_reg:
+    push r2
     push r0
     add r0, SYM_GVAL
     mov r1, r2
@@ -847,6 +906,12 @@ set_ghost:
     st [r0 + SYM_GROUND], r1
     ld r1, [ctx + CTX_FLOW]
     st [r0 + SYM_GFLOW], r1
+    pop r3                                  ; &v
+    if HAS_MEMO
+        set r1, 0                           ; ix = 0
+        set r2, 0                           ; is_mem = 0
+        call memo_add_gwrite
+    end
     jmp .done
 
 .bad_syntax:
@@ -921,6 +986,13 @@ exec_node:
     set r0, 0
     jmp .if_branch
 .if_val_ok:
+    if HAS_MEMO
+        ld r0, [r6 + VAL_K]
+        jeq r0, 0, .if_noabs
+        set r0, 1
+        st [ctx + CTX_MEMO_ABSPOS], r0
+    .if_noabs:
+    end
     ld r0, [r6 + VAL_V]
 .if_branch:
     pop r4                                  ; depth
@@ -980,6 +1052,10 @@ exec_node:
     ld r0, [ctx + CTX_FLOW]
     add r0, 1
     st [ctx + CTX_FLOW], r0
+    if HAS_MEMO
+        set r0, 1
+        st [ctx + CTX_MEMO_FLOWI], r0
+    end
     ld1 r0, [s3 + 0]
     jne r0, 0, .exit                        ; inside rule invocation
     ; Check if s2->name contains '.'
@@ -1183,6 +1259,13 @@ exec_node:
     call err_msg
     set r5, 0
 .emit_num:
+    if HAS_MEMO
+        ld r0, [s4 + 24 + VAL_K]
+        jeq r0, 0, .emit_noabs
+        set r0, 1
+        st [ctx + CTX_MEMO_ABSPOS], r0
+    .emit_noabs:
+    end
     ld r0, [ctx + 8*DEV_TRACE]
     jeq r0, 0, .emit_do
     ld r0, [s4 + 24 + VAL_K]
@@ -1245,6 +1328,13 @@ exec_node:
     call eval_span
     ld r0, [s4 + 24 + VAL_ST]
     jne r0, VAL_INT, .bad_fill
+    if HAS_MEMO
+        ld r0, [s4 + 24 + VAL_K]
+        jeq r0, 0, .fill1_noabs
+        set r0, 1
+        st [ctx + CTX_MEMO_ABSPOS], r0
+    .fill1_noabs:
+    end
     ld s2, [s4 + 24 + VAL_V]                ; count v
     jlt s2, 0, .bad_fill
     set r0, 67108864                        ; 1 << 26
@@ -1272,6 +1362,13 @@ exec_node:
     call eval_span
     ld r0, [s4 + 24 + VAL_ST]
     jne r0, VAL_INT, .fill_emit
+    if HAS_MEMO
+        ld r0, [s4 + 24 + VAL_K]
+        jeq r0, 0, .fill2_noabs
+        set r0, 1
+        st [ctx + CTX_MEMO_ABSPOS], r0
+    .fill2_noabs:
+    end
     ld s3, [s4 + 24 + VAL_V]
     and s3, 255
 .fill_emit:
@@ -1317,6 +1414,13 @@ exec_node:
     call eval_span
     ld r0, [s4 + VAL_ST]
     jne r0, VAL_INT, .org_unk
+    if HAS_MEMO
+        ld r0, [s4 + VAL_K]
+        jeq r0, 0, .org_noabs
+        set r0, 1
+        st [ctx + CTX_MEMO_ABSPOS], r0
+    .org_noabs:
+    end
     ld r0, [s4 + VAL_V]
     st [ctx + CTX_ORG], r0
     set r0, 1
@@ -1351,6 +1455,13 @@ exec_node:
     call eval_span
     ld r0, [s4 + 24 + VAL_ST]
     jne r0, VAL_INT, .as_unk
+    if HAS_MEMO
+        ld r0, [s4 + 24 + VAL_K]
+        jeq r0, 0, .as_noabs
+        set r0, 1
+        st [ctx + CTX_MEMO_ABSPOS], r0
+    .as_noabs:
+    end
     ld r0, [s4 + 24 + VAL_V]
     jne r0, 0, .exit
     lea r0, str_as_fail

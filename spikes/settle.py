@@ -21,7 +21,7 @@ end
 '''
 class Session:
     def __init__(s):
-        s.p = subprocess.Popen(['build/fiat-session', '--session'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        s.p = subprocess.Popen(['build/fiat', '--session'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     def put(s, path, text):
         b = text.encode()
         s.p.stdin.write(f'PUT {path} {len(b)}\n'.encode() + b)

@@ -1,0 +1,2440 @@
+; memo.fi – SPEC §10.1 incremental per-cell dependency tracking, memo replay, and LRU eviction.
+;
+; Layer: portable Lira core module (included by `src/libfiat-{x64,a64}.fi` when `HAS_MEMO = 1`).
+; Not included in standalone `src/fiat-*.fi` binaries so `build/fiat-x64` stays <= 32 KB.
+;
+; Architecture:
+;   - Host (`src/libfiat.c`) allocates one persistent region (32 MiB virtual, demand-paged)
+;     per `fiat *` engine when memo is enabled, passing its base/size in `CTX_MEMO_BASE`/`SIZE`.
+;   - Each `MemoEntry` is stored as ONE self-contained contiguous block in an active half-space
+;     (`pool_a` / `pool_b`), with all arrays and strings stored as relative byte offsets from the
+;     entry pointer. Only `MemoEntry.next` is an absolute pointer.
+;   - LRU eviction (`memo_evict`) unlinks entries older than `MemoHdr.max_age` builds; when
+;     active half-space usage exceeds 50%, surviving entries are compacted into the alternate
+;     half-space via a single `mem_copy` per entry (zero pointer fixups, bounded memory).
+;   - During `memo_valid` and `memo_replay`, `CTX_MEMO_REC` is 0 so existing `name_read`,
+;     `greg_read`, `gmem_read`, `decree`, `gcell_of`, and `floor_sym` act as raw operations.
+;
+; Register contract: portable Lira only (r0..r6, s0..s4, ctx). All functions preserve s0..s4.
+
+let MEMO_MAGIC    = 0x464941544D454D31          ; "FIATMEM1"
+let MEMO_TAB_N    = 16384                       ; 2^14 hash buckets (128 KiB)
+let MEMO_TAB_MASK = 16383
+let MEMO_TAB_OFF  = 0x1000                      ; offset of hash table inside memo region
+let MEMO_POOL_OFF = 0x21000                     ; offset of pool_a inside memo region (4K + 128K)
+
+; ---- Persistent memo header (at CTX_MEMO_BASE + 0, 80 bytes) ----
+struct MemoHdr
+    field MemoHdr.magic    :: t.u64
+    field MemoHdr.count    :: t.i64
+    field MemoHdr.build_id :: t.i64
+    field MemoHdr.max_age  :: t.i64
+    field MemoHdr.active   :: t.i64
+    field MemoHdr.pool_a   :: t.ptr
+    field MemoHdr.pool_b   :: t.ptr
+    field MemoHdr.pool_cap :: t.i64
+    field MemoHdr.pool_pos :: t.i64
+    field MemoHdr.tab      :: t.ptr
+struct.end
+let MH_MAGIC    = fld_off[MemoHdr.magic]
+let MH_COUNT    = fld_off[MemoHdr.count]
+let MH_BUILD_ID = fld_off[MemoHdr.build_id]
+let MH_MAX_AGE  = fld_off[MemoHdr.max_age]
+let MH_ACTIVE   = fld_off[MemoHdr.active]
+let MH_POOL_A   = fld_off[MemoHdr.pool_a]
+let MH_POOL_B   = fld_off[MemoHdr.pool_b]
+let MH_POOL_CAP = fld_off[MemoHdr.pool_cap]
+let MH_POOL_POS = fld_off[MemoHdr.pool_pos]
+let MH_TAB      = fld_off[MemoHdr.tab]
+
+; ---- Per-cell floor tracking node (in arena_p, 24 bytes) ----
+struct CellFloor
+    field CellFloor.suf  :: t.ptr               ; NUL-terminated invocation suffix in arena_p
+    field CellFloor.fl   :: *Sym                ; floor Sym* ("^<cell><suf>")
+    field CellFloor.next :: t.ptr
+struct.end
+let CFL_SUF  = fld_off[CellFloor.suf]
+let CFL_FL   = fld_off[CellFloor.fl]
+let CFL_NEXT = fld_off[CellFloor.next]
+let CFL_SIZE = ty_size[CellFloor]
+
+; ---- Live per-cell dependency buffers (recorded during a cache miss) ----
+struct LiveSymDep
+    field LiveSymDep.sym :: *Sym
+    field LiveSymDep.val :: Val                 ; 40 bytes (k=1 v is relative to cell_pos0)
+struct.end
+let LSD_SYM  = fld_off[LiveSymDep.sym]
+let LSD_VAL  = fld_off[LiveSymDep.val]
+let LSD_SIZE = ty_size[LiveSymDep]
+
+struct LiveGDep
+    field LiveGDep.sym    :: *Sym
+    field LiveGDep.ix     :: t.i64
+    field LiveGDep.is_mem :: t.i64
+    field LiveGDep.val    :: Val                ; 40 bytes
+struct.end
+let LGD_SYM    = fld_off[LiveGDep.sym]
+let LGD_IX     = fld_off[LiveGDep.ix]
+let LGD_IS_MEM = fld_off[LiveGDep.is_mem]
+let LGD_VAL    = fld_off[LiveGDep.val]
+let LGD_SIZE   = ty_size[LiveGDep]
+
+struct LiveRDep
+    field LiveRDep.head  :: *Sym
+    field LiveRDep.rhash :: t.u64
+struct.end
+let LRD_HEAD  = fld_off[LiveRDep.head]
+let LRD_RHASH = fld_off[LiveRDep.rhash]
+let LRD_SIZE  = ty_size[LiveRDep]
+
+struct LiveFDep
+    field LiveFDep.suf   :: t.ptr               ; NUL-terminated suffix in arena_p
+    field LiveFDep.floor :: t.i64
+struct.end
+let LFD_SUF   = fld_off[LiveFDep.suf]
+let LFD_FLOOR = fld_off[LiveFDep.floor]
+let LFD_SIZE  = ty_size[LiveFDep]
+
+; ---- Persistent self-contained MemoEntry (224 bytes header + trailing arrays/strings) ----
+struct MemoEntry
+    field MemoEntry.next        :: t.ptr
+    field MemoEntry.key         :: t.u64
+    field MemoEntry.total_sz    :: t.i64
+    field MemoEntry.last_used   :: t.i64
+    field MemoEntry.abspos_used :: t.i64
+    field MemoEntry.abspos      :: t.i64
+    field MemoEntry.flow_inc    :: t.i64
+    field MemoEntry.has_org     :: t.i64
+    field MemoEntry.org         :: t.i64
+    field MemoEntry.scope_off   :: t.i64
+    field MemoEntry.scope_len   :: t.i64
+    field MemoEntry.nreads      :: t.i64
+    field MemoEntry.reads_off   :: t.i64
+    field MemoEntry.ngreads     :: t.i64
+    field MemoEntry.greads_off  :: t.i64
+    field MemoEntry.nlreads     :: t.i64
+    field MemoEntry.lreads_off  :: t.i64
+    field MemoEntry.nrdeps      :: t.i64
+    field MemoEntry.rdeps_off   :: t.i64
+    field MemoEntry.ndefs       :: t.i64
+    field MemoEntry.defs_off    :: t.i64
+    field MemoEntry.ngwrites    :: t.i64
+    field MemoEntry.gwrites_off :: t.i64
+    field MemoEntry.nfloors     :: t.i64
+    field MemoEntry.floors_off  :: t.i64
+    field MemoEntry.data_len    :: t.i64
+    field MemoEntry.data_off    :: t.i64
+    field MemoEntry.errs_len    :: t.i64
+    field MemoEntry.errs_off    :: t.i64
+    field MemoEntry.pad         :: t.i64
+struct.end
+let ME_NEXT        = fld_off[MemoEntry.next]
+let ME_KEY         = fld_off[MemoEntry.key]
+let ME_TOTAL_SZ    = fld_off[MemoEntry.total_sz]
+let ME_LAST_USED   = fld_off[MemoEntry.last_used]
+let ME_ABSPOS_USED = fld_off[MemoEntry.abspos_used]
+let ME_ABSPOS      = fld_off[MemoEntry.abspos]
+let ME_FLOW_INC    = fld_off[MemoEntry.flow_inc]
+let ME_HAS_ORG     = fld_off[MemoEntry.has_org]
+let ME_ORG         = fld_off[MemoEntry.org]
+let ME_SCOPE_OFF   = fld_off[MemoEntry.scope_off]
+let ME_SCOPE_LEN   = fld_off[MemoEntry.scope_len]
+let ME_NREADS      = fld_off[MemoEntry.nreads]
+let ME_READS_OFF   = fld_off[MemoEntry.reads_off]
+let ME_NGREADS     = fld_off[MemoEntry.ngreads]
+let ME_GREADS_OFF  = fld_off[MemoEntry.greads_off]
+let ME_NLREADS     = fld_off[MemoEntry.nlreads]
+let ME_LREADS_OFF  = fld_off[MemoEntry.lreads_off]
+let ME_NRDEPS      = fld_off[MemoEntry.nrdeps]
+let ME_RDEPS_OFF   = fld_off[MemoEntry.rdeps_off]
+let ME_NDEFS       = fld_off[MemoEntry.ndefs]
+let ME_DEFS_OFF    = fld_off[MemoEntry.defs_off]
+let ME_NGWRITES    = fld_off[MemoEntry.ngwrites]
+let ME_GWRITES_OFF = fld_off[MemoEntry.gwrites_off]
+let ME_NFLOORS     = fld_off[MemoEntry.nfloors]
+let ME_FLOORS_OFF  = fld_off[MemoEntry.floors_off]
+let ME_DATA_LEN    = fld_off[MemoEntry.data_len]
+let ME_DATA_OFF    = fld_off[MemoEntry.data_off]
+let ME_ERRS_LEN    = fld_off[MemoEntry.errs_len]
+let ME_ERRS_OFF    = fld_off[MemoEntry.errs_off]
+let ME_SIZE        = ty_size[MemoEntry]
+
+; ---- Persistent dependency records (offsets relative to MemoEntry*) ----
+struct PersSymDep
+    field PersSymDep.name_off :: t.i64
+    field PersSymDep.name_len :: t.i64
+    field PersSymDep.st       :: t.i64
+    field PersSymDep.k        :: t.i64
+    field PersSymDep.v        :: t.i64
+    field PersSymDep.b_off    :: t.i64
+    field PersSymDep.cls_off  :: t.i64
+    field PersSymDep.cls_len  :: t.i64
+struct.end
+let PSD_NAME_OFF = fld_off[PersSymDep.name_off]
+let PSD_NAME_LEN = fld_off[PersSymDep.name_len]
+let PSD_ST       = fld_off[PersSymDep.st]
+let PSD_K        = fld_off[PersSymDep.k]
+let PSD_V        = fld_off[PersSymDep.v]
+let PSD_B_OFF    = fld_off[PersSymDep.b_off]
+let PSD_CLS_OFF  = fld_off[PersSymDep.cls_off]
+let PSD_CLS_LEN  = fld_off[PersSymDep.cls_len]
+let PSD_SIZE     = ty_size[PersSymDep]
+
+struct PersGDep
+    field PersGDep.name_off :: t.i64
+    field PersGDep.name_len :: t.i64
+    field PersGDep.ix       :: t.i64
+    field PersGDep.is_mem   :: t.i64
+    field PersGDep.st       :: t.i64
+    field PersGDep.k        :: t.i64
+    field PersGDep.v        :: t.i64
+    field PersGDep.b_off    :: t.i64
+    field PersGDep.cls_off  :: t.i64
+    field PersGDep.cls_len  :: t.i64
+struct.end
+let PGD_NAME_OFF = fld_off[PersGDep.name_off]
+let PGD_NAME_LEN = fld_off[PersGDep.name_len]
+let PGD_IX       = fld_off[PersGDep.ix]
+let PGD_IS_MEM   = fld_off[PersGDep.is_mem]
+let PGD_ST       = fld_off[PersGDep.st]
+let PGD_K        = fld_off[PersGDep.k]
+let PGD_V        = fld_off[PersGDep.v]
+let PGD_B_OFF    = fld_off[PersGDep.b_off]
+let PGD_CLS_OFF  = fld_off[PersGDep.cls_off]
+let PGD_CLS_LEN  = fld_off[PersGDep.cls_len]
+let PGD_SIZE     = ty_size[PersGDep]
+
+struct PersRDep
+    field PersRDep.name_off :: t.i64
+    field PersRDep.name_len :: t.i64
+    field PersRDep.rhash    :: t.u64
+struct.end
+let PRD_NAME_OFF = fld_off[PersRDep.name_off]
+let PRD_NAME_LEN = fld_off[PersRDep.name_len]
+let PRD_RHASH    = fld_off[PersRDep.rhash]
+let PRD_SIZE     = ty_size[PersRDep]
+
+struct PersFDep
+    field PersFDep.suf_off :: t.i64
+    field PersFDep.suf_len :: t.i64
+    field PersFDep.floor   :: t.i64
+struct.end
+let PFD_SUF_OFF = fld_off[PersFDep.suf_off]
+let PFD_SUF_LEN = fld_off[PersFDep.suf_len]
+let PFD_FLOOR   = fld_off[PersFDep.floor]
+let PFD_SIZE    = ty_size[PersFDep]
+
+; ============================================================================
+; 1. FNV-1a 64-bit hashing helpers
+; ============================================================================
+
+; memo_fnv_u64(r0 = h, r1 = val) -> r0 = h'
+;   Preserves s0..s4.
+memo_fnv_u64:
+    begin
+    set r2, 0x100000001b3
+    xor r0, r1
+    mul r0, r2
+    return
+
+; memo_fnv_bytes(r0 = h, r1 = ptr, r2 = len) -> r0 = h'
+;   Preserves s0..s4.
+memo_fnv_bytes:
+    begin
+    set r3, 0x100000001b3
+    set r4, 0
+.loop:
+    jae r4, r2, .done
+    mov r5, r1
+    add r5, r4
+    ld1 r5, [r5 + 0]
+    xor r0, r5
+    mul r0, r3
+    add r4, 1
+    jmp .loop
+.done:
+    return
+
+; memo_hash_toks(r0 = h, r1 = Tok*, r2 = nt) -> r0 = h'
+memo_hash_toks:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0                              ; h
+    mov s1, r1                              ; Tok*
+    mov s2, r2                              ; nt
+    set s3, 0                               ; i
+.loop:
+    jae s3, s2, .done
+    mov r4, s3
+    mul r4, TOK_SIZE
+    add r4, s1                              ; &tok[i]
+    ld r1, [r4 + TOK_K]
+    mov r0, s0
+    call memo_fnv_u64
+    mov s0, r0
+    mov r4, s3
+    mul r4, TOK_SIZE
+    add r4, s1
+    ld r5, [r4 + TOK_K]
+    jeq r5, TOK_NUM_K, .h_num
+    jeq r5, TOK_POS_K, .h_num
+    jeq r5, TOK_STR_K, .h_str
+    jeq r5, TOK_ID_K, .h_sym
+    jeq r5, TOK_OP_K, .h_sym
+    jeq r5, TOK_GRP_K, .h_grp
+    jmp .next
+.h_num:
+    ld r1, [r4 + TOK_V]
+    mov r0, s0
+    call memo_fnv_u64
+    mov s0, r0
+    jmp .next
+.h_str:
+    ld r1, [r4 + TOK_V]
+    ld r2, [r4 + TOK_N]
+    mov r0, s0
+    call memo_fnv_bytes
+    mov s0, r0
+    jmp .next
+.h_sym:
+    ld r4, [r4 + TOK_V]                     ; Sym*
+    jeq r4, 0, .next
+    ld r1, [r4 + SYM_NAME]
+    ld r2, [r4 + SYM_LEN]
+    mov r0, s0
+    call memo_fnv_bytes
+    mov s0, r0
+    jmp .next
+.h_grp:
+    ld r1, [r4 + TOK_V]
+    ld r2, [r4 + TOK_N]
+    mov r0, s0
+    call memo_hash_toks
+    mov s0, r0
+.next:
+    add s3, 1
+    jmp .loop
+.done:
+    mov r0, s0
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; memo_hash_pat(r0 = h, r1 = Pat*, r2 = np) -> r0 = h'
+memo_hash_pat:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0                              ; h
+    mov s1, r1                              ; Pat*
+    mov s2, r2                              ; np
+    set s3, 0
+.loop:
+    jae s3, s2, .done
+    mov r4, s3
+    mul r4, PAT_SIZE
+    add r4, s1
+    ld r1, [r4 + PAT_LIT]
+    mov r0, s0
+    call memo_fnv_u64
+    mov s0, r0
+    mov r4, s3
+    mul r4, PAT_SIZE
+    add r4, s1
+    ld r5, [r4 + PAT_LIT]
+    jeq r5, 0, .h_cap
+    mov r1, r4
+    add r1, PAT_TOK
+    set r2, 1
+    mov r0, s0
+    call memo_hash_toks
+    mov s0, r0
+    jmp .next
+.h_cap:
+    ld r5, [r4 + PAT_CAP]
+    jeq r5, 0, .h_cls
+    push r4
+    ld r1, [r5 + SYM_NAME]
+    ld r2, [r5 + SYM_LEN]
+    mov r0, s0
+    call memo_fnv_bytes
+    mov s0, r0
+    pop r4
+.h_cls:
+    ld r5, [r4 + PAT_CLS]
+    jeq r5, 0, .next
+    ld r1, [r5 + SYM_NAME]
+    ld r2, [r5 + SYM_LEN]
+    mov r0, s0
+    call memo_fnv_bytes
+    mov s0, r0
+.next:
+    add s3, 1
+    jmp .loop
+.done:
+    mov r0, s0
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; memo_hash_nodes(r0 = h, r1 = Node*, r2 = count) -> r0 = h'
+memo_hash_nodes:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0                              ; h
+    mov s1, r1                              ; Node*
+    mov s2, r2                              ; count
+    set s3, 0
+.loop:
+    jae s3, s2, .done
+    mov r4, s3
+    mul r4, NODE_SIZE
+    add r4, s1
+    ld r1, [r4 + NODE_K]
+    mov r0, s0
+    call memo_fnv_u64
+    mov s0, r0
+    mov r4, s3
+    mul r4, NODE_SIZE
+    add r4, s1
+    ld r1, [r4 + NODE_TOKS]
+    ld r2, [r4 + NODE_NT]
+    mov r0, s0
+    call memo_hash_toks
+    mov s0, r0
+    mov r4, s3
+    mul r4, NODE_SIZE
+    add r4, s1
+    ld r5, [r4 + NODE_K]
+    jne r5, NODE_IF, .next
+    push r4
+    ld r1, [r4 + NODE_A + BUF_DATA]
+    ld r2, [r4 + NODE_A + BUF_LEN]
+    mov r0, r2
+    set r3, NODE_SIZE
+    div r0, r3
+    mov r2, r0
+    mov r0, s0
+    call memo_hash_nodes
+    mov s0, r0
+    pop r4
+    ld r1, [r4 + NODE_B + BUF_DATA]
+    ld r2, [r4 + NODE_B + BUF_LEN]
+    mov r0, r2
+    set r3, NODE_SIZE
+    div r0, r3
+    mov r2, r0
+    mov r0, s0
+    call memo_hash_nodes
+    mov s0, r0
+.next:
+    add s3, 1
+    jmp .loop
+.done:
+    mov r0, s0
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; memo_hash_rule(r0 = Rule*)
+;   Computes content hash over pattern and all arms (guards + bodies) and stores in Rule.hash.
+memo_hash_rule:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0                              ; Rule*
+    set s1, 0xcbf29ce484222325
+    ld r1, [s0 + RULE_PAT]
+    ld r2, [s0 + RULE_NP]
+    mov r0, s1
+    call memo_hash_pat
+    mov s1, r0
+    ld s2, [s0 + RULE_NA]
+    set s3, 0
+.arm_loop:
+    jae s3, s2, .done
+    ld r4, [s0 + RULE_ARMS]
+    mov r5, s3
+    mul r5, ARM_SIZE
+    add r4, r5
+    push r4
+    ld r1, [r4 + ARM_GTOKS]
+    ld r2, [r4 + ARM_GN]
+    mov r0, s1
+    call memo_hash_toks
+    mov s1, r0
+    pop r4
+    ld r1, [r4 + ARM_BODY + BUF_DATA]
+    ld r2, [r4 + ARM_BODY + BUF_LEN]
+    mov r0, r2
+    set r3, NODE_SIZE
+    div r0, r3
+    mov r2, r0
+    mov r0, s1
+    call memo_hash_nodes
+    mov s1, r0
+    add s3, 1
+    jmp .arm_loop
+.done:
+    st [s0 + RULE_HASH], s1
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; memo_hash_shape(r0 = Shape*)
+;   Computes content hash over shape lines, guard, and body and stores in Shape.hash.
+memo_hash_shape:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0                              ; Shape*
+    set s1, 0xcbf29ce484222325
+    ld s2, [s0 + SH_NL]
+    set s3, 0
+.line_loop:
+    jae s3, s2, .h_guard
+    ld r4, [s0 + SH_LINES]
+    mov r5, s3
+    mul r5, SL_SIZE
+    add r4, r5
+    ld r5, [r4 + SL_MANY]
+    jeq r5, 0, .h_pat
+    push r4
+    ld r1, [r5 + SYM_NAME]
+    ld r2, [r5 + SYM_LEN]
+    mov r0, s1
+    call memo_fnv_bytes
+    mov s1, r0
+    pop r4
+    push r4
+    ld r1, [r4 + SL_LO]
+    mov r0, s1
+    call memo_fnv_u64
+    mov s1, r0
+    pop r4
+    push r4
+    ld r1, [r4 + SL_HI]
+    mov r0, s1
+    call memo_fnv_u64
+    mov s1, r0
+    pop r4
+    ld r4, [r4 + SL_NOTS]
+.not_loop:
+    jeq r4, 0, .next_line
+    push r4
+    ld r5, [r4 + NOT_HAS]
+    jeq r5, 0, .not_pat
+    ld r1, [r5 + SYM_NAME]
+    ld r2, [r5 + SYM_LEN]
+    mov r0, s1
+    call memo_fnv_bytes
+    mov s1, r0
+    jmp .not_next
+.not_pat:
+    ld r1, [r4 + NOT_PAT]
+    ld r2, [r4 + NOT_NP]
+    mov r0, s1
+    call memo_hash_pat
+    mov s1, r0
+.not_next:
+    pop r4
+    ld r4, [r4 + NOT_NEXT]
+    jmp .not_loop
+.h_pat:
+    ld r1, [r4 + SL_PAT]
+    ld r2, [r4 + SL_NP]
+    mov r0, s1
+    call memo_hash_pat
+    mov s1, r0
+.next_line:
+    add s3, 1
+    jmp .line_loop
+.h_guard:
+    ld r1, [s0 + SH_GTOKS]
+    ld r2, [s0 + SH_GN]
+    mov r0, s1
+    call memo_hash_toks
+    mov s1, r0
+    ld r1, [s0 + SH_BODY + BUF_DATA]
+    ld r2, [s0 + SH_BODY + BUF_LEN]
+    mov r0, r2
+    set r3, NODE_SIZE
+    div r0, r3
+    mov r2, r0
+    mov r0, s1
+    call memo_hash_nodes
+    st [s0 + SH_HASH], r0
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; memo_rules_hash(r0 = Sym* head) -> r0 = u64
+memo_rules_hash:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r0                              ; head
+    set s1, 0xcbf29ce484222325              ; h
+    mov r0, s0
+    call rule_first
+    mov s2, r0                              ; Rule* r
+.loop:
+    jeq s2, 0, .done
+    ld r1, [s2 + RULE_HASH]
+    mov r0, s1
+    call memo_fnv_u64
+    mov s1, r0
+    mov r0, s2
+    mov r1, s0
+    call rule_below
+    mov s2, r0
+    jmp .loop
+.done:
+    mov r0, s1
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; memo_cell_key(r0 = Node*, r1 = span_len, r2 = sh_hash, r3 = fl_hash) -> r0 = u64
+memo_cell_key:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r2                              ; sh_hash
+    mov s1, r3                              ; fl_hash
+    mov r2, r1                              ; count = span_len
+    mov r1, r0                              ; Node*
+    set r0, 0xcbf29ce484222325
+    call memo_hash_nodes
+    mov s2, r0
+    ; Mix current scope name
+    ld r4, [ctx + CTX_SCOPE]
+    jeq r4, 0, .mix_sh
+    ld r1, [r4 + SYM_NAME]
+    ld r2, [r4 + SYM_LEN]
+    mov r0, s2
+    call memo_fnv_bytes
+    mov s2, r0
+.mix_sh:
+    mov r0, s2
+    mov r1, s0
+    call memo_fnv_u64
+    mov r1, s1
+    call memo_fnv_u64
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ============================================================================
+; 2. Per-cell floor tracking and live dependency recording
+; ============================================================================
+
+; memo_track_cell_floor(r0 = cell_idx, r1 = suf_cstr, r2 = Sym* fl)
+memo_track_cell_floor:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    ld r3, [ctx + CTX_MEMO_BASE]
+    jeq r3, 0, .ret
+    ld r3, [ctx + CTX_MEMO_CFLN]
+    jae r0, r3, .ret
+    mov s0, r0                              ; cell
+    mov s1, r1                              ; suf_cstr
+    mov s2, r2                              ; fl
+    ; Check if already tracked for this cell
+    mov r3, s0
+    shl r3, 3
+    ld r4, [ctx + CTX_MEMO_CFLS]
+    add r3, r4
+    ld r4, [r3 + 0]                         ; CellFloor* cf
+.chk:
+    jeq r4, 0, .add
+    ld r5, [r4 + CFL_FL]
+    jeq r5, s2, .ret
+    ld r4, [r4 + CFL_NEXT]
+    jmp .chk
+.add:
+    ; Copy suffix into arena_p
+    mov r0, s1
+    call cstr_len
+    mov s3, r0                              ; len
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    mov r1, s3
+    add r1, 1
+    call arena_alloc
+    push r0
+    mov r1, s1
+    mov r2, s3
+    add r2, 1
+    call mem_copy
+    pop s1                                  ; copied suf
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, CFL_SIZE
+    call arena_alloc
+    st [r0 + CFL_SUF], s1
+    st [r0 + CFL_FL], s2
+    mov r3, s0
+    shl r3, 3
+    ld r4, [ctx + CTX_MEMO_CFLS]
+    add r3, r4
+    ld r5, [r3 + 0]
+    st [r0 + CFL_NEXT], r5
+    st [r3 + 0], r0
+.ret:
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; memo_c_reset()
+memo_c_reset:
+    begin
+    set r0, 0
+    st [ctx + CTX_MEMO_ABSPOS], r0
+    st [ctx + CTX_MEMO_FLOWI], r0
+    st [ctx + CTX_MEMO_UNCACH], r0
+    st [ctx + CTX_MEMO_READS + BUF_LEN], r0
+    st [ctx + CTX_MEMO_DEFS + BUF_LEN], r0
+    st [ctx + CTX_MEMO_GREADS + BUF_LEN], r0
+    st [ctx + CTX_MEMO_LREADS + BUF_LEN], r0
+    st [ctx + CTX_MEMO_GWRITES + BUF_LEN], r0
+    st [ctx + CTX_MEMO_RDEPS + BUF_LEN], r0
+    st [ctx + CTX_MEMO_FLOORS + BUF_LEN], r0
+    return
+
+; memo_add_read(r0 = Sym*, r1 = Val*)
+memo_add_read:
+    begin
+    ld r2, [ctx + CTX_MEMO_REC]
+    jeq r2, 0, .fast_ret
+    ld r2, [r0 + SYM_NAME]
+    ld1 r2, [r2 + 0]
+    jeq r2, 126, .fast_ret                  ; skip '~' rule-local names
+    push s0
+    push s1
+    mov s0, r0                              ; Sym*
+    mov s1, r1                              ; Val*
+    ; Skip if already defined in this cell
+    ld r2, [ctx + CTX_MEMO_DEFS + BUF_DATA]
+    ld r3, [ctx + CTX_MEMO_DEFS + BUF_LEN]
+    set r4, 0
+.chk_def:
+    jae r4, r3, .chk_read_init
+    mov r5, r2
+    add r5, r4
+    ld r5, [r5 + LSD_SYM]
+    jeq r5, s0, .done
+    add r4, LSD_SIZE
+    jmp .chk_def
+.chk_read_init:
+    ; Skip if already recorded in c_reads
+    ld r2, [ctx + CTX_MEMO_READS + BUF_DATA]
+    ld r3, [ctx + CTX_MEMO_READS + BUF_LEN]
+    set r4, 0
+.chk_read:
+    jae r4, r3, .append
+    mov r5, r2
+    add r5, r4
+    ld r5, [r5 + LSD_SYM]
+    jeq r5, s0, .done
+    add r4, LSD_SIZE
+    jmp .chk_read
+.append:
+    mov r0, ctx
+    add r0, CTX_MEMO_READS
+    set r1, LSD_SIZE
+    call buf_grow
+    ld r2, [ctx + CTX_MEMO_READS + BUF_DATA]
+    ld r3, [ctx + CTX_MEMO_READS + BUF_LEN]
+    mov r4, r2
+    add r4, r3
+    add r3, LSD_SIZE
+    st [ctx + CTX_MEMO_READS + BUF_LEN], r3
+    st [r4 + LSD_SYM], s0
+    push r4
+    mov r0, r4
+    add r0, LSD_VAL
+    mov r1, s1
+    call val_copy
+    pop r4
+    ld r0, [r4 + LSD_VAL + VAL_ST]
+    jne r0, VAL_INT, .done
+    ld r0, [r4 + LSD_VAL + VAL_K]
+    jeq r0, 0, .done
+    ld r0, [r4 + LSD_VAL + VAL_V]
+    ld r1, [ctx + CTX_CELL_POS0]
+    sub r0, r1
+    st [r4 + LSD_VAL + VAL_V], r0
+.done:
+    pop s1
+    pop s0
+.fast_ret:
+    return
+
+; memo_add_def(r0 = Sym*, r1 = v, r2 = k, r3 = cls)
+memo_add_def:
+    begin
+    ld r4, [ctx + CTX_MEMO_REC]
+    jeq r4, 0, .fast_ret
+    ld r4, [r0 + SYM_NAME]
+    ld1 r4, [r4 + 0]
+    jeq r4, 126, .fast_ret                  ; skip '~' rule-local names
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0
+    mov s1, r1
+    mov s2, r2
+    mov s3, r3
+    mov r0, ctx
+    add r0, CTX_MEMO_DEFS
+    set r1, LSD_SIZE
+    call buf_grow
+    ld r4, [ctx + CTX_MEMO_DEFS + BUF_DATA]
+    ld r5, [ctx + CTX_MEMO_DEFS + BUF_LEN]
+    mov r0, r4
+    add r0, r5
+    add r5, LSD_SIZE
+    st [ctx + CTX_MEMO_DEFS + BUF_LEN], r5
+    st [r0 + LSD_SYM], s0
+    set r1, VAL_INT
+    st [r0 + LSD_VAL + VAL_ST], r1
+    st [r0 + LSD_VAL + VAL_K], s2
+    jeq s2, 0, .no_adj
+    ld r1, [ctx + CTX_CELL_POS0]
+    sub s1, r1
+.no_adj:
+    st [r0 + LSD_VAL + VAL_V], s1
+    set r1, 0
+    st [r0 + LSD_VAL + VAL_B], r1
+    st [r0 + LSD_VAL + VAL_CLS], s3
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+.fast_ret:
+    return
+
+; memo_add_gread(r0 = Sym*, r1 = ix, r2 = is_mem, r3 = Val*, r4 = is_last)
+memo_add_gread:
+    begin
+    ld r5, [ctx + CTX_MEMO_REC]
+    jeq r5, 0, .fast_ret
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; Sym*
+    mov s1, r1                              ; ix
+    mov s2, r2                              ; is_mem
+    mov s3, r3                              ; Val*
+    mov s4, r4                              ; is_last
+    jne s4, 0, .use_lreads
+    ; If !is_last: skip if already written in c_gwrites
+    ld r0, [ctx + CTX_MEMO_GWRITES + BUF_DATA]
+    ld r1, [ctx + CTX_MEMO_GWRITES + BUF_LEN]
+    set r2, 0
+.chk_gw:
+    jae r2, r1, .chk_flow
+    mov r3, r0
+    add r3, r2
+    ld r4, [r3 + LGD_SYM]
+    jne r4, s0, .gw_next
+    ld r4, [r3 + LGD_IS_MEM]
+    jne r4, s2, .gw_next
+    jeq s2, 0, .done
+    ld r4, [r3 + LGD_IX]
+    jeq r4, s1, .done
+.gw_next:
+    add r2, LGD_SIZE
+    jmp .chk_gw
+.chk_flow:
+    ; If !is_mem and flow already incremented in this cell, ghost reg was forgotten
+    jne s2, 0, .use_greads
+    ld r0, [ctx + CTX_MEMO_FLOWI]
+    jne r0, 0, .done
+.use_greads:
+    mov r6, ctx
+    add r6, CTX_MEMO_GREADS
+    jmp .dedup
+.use_lreads:
+    mov r6, ctx
+    add r6, CTX_MEMO_LREADS
+.dedup:
+    ld r0, [r6 + BUF_DATA]
+    ld r1, [r6 + BUF_LEN]
+    set r2, 0
+.dup_loop:
+    jae r2, r1, .append
+    mov r3, r0
+    add r3, r2
+    ld r4, [r3 + LGD_SYM]
+    jne r4, s0, .dup_next
+    ld r4, [r3 + LGD_IS_MEM]
+    jne r4, s2, .dup_next
+    jeq s2, 0, .done
+    ld r4, [r3 + LGD_IX]
+    jeq r4, s1, .done
+.dup_next:
+    add r2, LGD_SIZE
+    jmp .dup_loop
+.append:
+    push r6
+    mov r0, r6
+    set r1, LGD_SIZE
+    call buf_grow
+    pop r6
+    ld r0, [r6 + BUF_DATA]
+    ld r1, [r6 + BUF_LEN]
+    mov r4, r0
+    add r4, r1
+    add r1, LGD_SIZE
+    st [r6 + BUF_LEN], r1
+    st [r4 + LGD_SYM], s0
+    st [r4 + LGD_IX], s1
+    st [r4 + LGD_IS_MEM], s2
+    push r4
+    mov r0, r4
+    add r0, LGD_VAL
+    mov r1, s3
+    call val_copy
+    pop r4
+    ld r0, [r4 + LGD_VAL + VAL_ST]
+    jne r0, VAL_INT, .done
+    ld r0, [r4 + LGD_VAL + VAL_K]
+    jeq r0, 0, .done
+    ld r0, [r4 + LGD_VAL + VAL_V]
+    ld r1, [ctx + CTX_CELL_POS0]
+    sub r0, r1
+    st [r4 + LGD_VAL + VAL_V], r0
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+.fast_ret:
+    return
+
+; memo_add_gwrite(r0 = Sym*, r1 = ix, r2 = is_mem, r3 = Val*)
+memo_add_gwrite:
+    begin
+    ld r4, [ctx + CTX_MEMO_REC]
+    jeq r4, 0, .fast_ret
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0                              ; Sym*
+    mov s1, r1                              ; ix
+    mov s2, r2                              ; is_mem
+    mov s3, r3                              ; Val*
+    ld r0, [ctx + CTX_MEMO_GWRITES + BUF_DATA]
+    ld r1, [ctx + CTX_MEMO_GWRITES + BUF_LEN]
+    set r2, 0
+.find:
+    jae r2, r1, .append
+    mov r4, r0
+    add r4, r2
+    ld r5, [r4 + LGD_SYM]
+    jne r5, s0, .next
+    ld r5, [r4 + LGD_IS_MEM]
+    jne r5, s2, .next
+    jeq s2, 0, .store_val
+    ld r5, [r4 + LGD_IX]
+    jeq r5, s1, .store_val
+.next:
+    add r2, LGD_SIZE
+    jmp .find
+.append:
+    mov r0, ctx
+    add r0, CTX_MEMO_GWRITES
+    set r1, LGD_SIZE
+    call buf_grow
+    ld r0, [ctx + CTX_MEMO_GWRITES + BUF_DATA]
+    ld r1, [ctx + CTX_MEMO_GWRITES + BUF_LEN]
+    mov r4, r0
+    add r4, r1
+    add r1, LGD_SIZE
+    st [ctx + CTX_MEMO_GWRITES + BUF_LEN], r1
+    st [r4 + LGD_SYM], s0
+    st [r4 + LGD_IX], s1
+    st [r4 + LGD_IS_MEM], s2
+.store_val:
+    push r4
+    mov r0, r4
+    add r0, LGD_VAL
+    mov r1, s3
+    call val_copy
+    pop r4
+    ld r0, [r4 + LGD_VAL + VAL_ST]
+    jne r0, VAL_INT, .done
+    ld r0, [r4 + LGD_VAL + VAL_K]
+    jeq r0, 0, .done
+    ld r0, [r4 + LGD_VAL + VAL_V]
+    ld r1, [ctx + CTX_CELL_POS0]
+    sub r0, r1
+    st [r4 + LGD_VAL + VAL_V], r0
+.done:
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+.fast_ret:
+    return
+
+; memo_add_rdep(r0 = Sym* head)
+memo_add_rdep:
+    begin
+    ld r1, [ctx + CTX_MEMO_REC]
+    jeq r1, 0, .fast_ret
+    push s0
+    mov s0, r0
+    ld r1, [ctx + CTX_MEMO_RDEPS + BUF_DATA]
+    ld r2, [ctx + CTX_MEMO_RDEPS + BUF_LEN]
+    set r3, 0
+.dup:
+    jae r3, r2, .append
+    mov r4, r1
+    add r4, r3
+    ld r5, [r4 + LRD_HEAD]
+    jeq r5, s0, .done
+    add r3, LRD_SIZE
+    jmp .dup
+.append:
+    mov r0, ctx
+    add r0, CTX_MEMO_RDEPS
+    set r1, LRD_SIZE
+    call buf_grow
+    mov r0, s0
+    call memo_rules_hash
+    ld r1, [ctx + CTX_MEMO_RDEPS + BUF_DATA]
+    ld r2, [ctx + CTX_MEMO_RDEPS + BUF_LEN]
+    mov r3, r1
+    add r3, r2
+    add r2, LRD_SIZE
+    st [ctx + CTX_MEMO_RDEPS + BUF_LEN], r2
+    st [r3 + LRD_HEAD], s0
+    st [r3 + LRD_RHASH], r0
+.done:
+    pop s0
+.fast_ret:
+    return
+
+; memo_add_floor(r0 = suf_cstr, r1 = floor_val)
+memo_add_floor:
+    begin
+    ld r2, [ctx + CTX_MEMO_REC]
+    jeq r2, 0, .fast_ret
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r0                              ; suf_cstr
+    mov s1, r1                              ; floor
+    call cstr_len
+    mov s2, r0                              ; suf_len
+    ld r0, [ctx + CTX_MEMO_FLOORS + BUF_DATA]
+    ld r1, [ctx + CTX_MEMO_FLOORS + BUF_LEN]
+    set s3, 0
+.find:
+    jae s3, r1, .append
+    mov r4, r0
+    add r4, s3
+    push r0
+    push r1
+    push r4
+    ld r0, [r4 + LFD_SUF]
+    call cstr_len
+    jne r0, s2, .find_no
+    pop r4
+    push r4
+    ld r0, [r4 + LFD_SUF]
+    mov r1, s0
+    mov r2, s2
+    call mem_eq
+    jeq r0, 0, .find_no
+    pop r4
+    pop r1
+    pop r0
+    st [r4 + LFD_FLOOR], s1
+    jmp .done
+.find_no:
+    pop r4
+    pop r1
+    pop r0
+    add s3, LFD_SIZE
+    jmp .find
+.append:
+    ; Copy suffix into arena_p
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    mov r1, s2
+    add r1, 1
+    call arena_alloc
+    push r0
+    mov r1, s0
+    mov r2, s2
+    add r2, 1
+    call mem_copy
+    pop s0                                  ; copied suf
+    mov r0, ctx
+    add r0, CTX_MEMO_FLOORS
+    set r1, LFD_SIZE
+    call buf_grow
+    ld r0, [ctx + CTX_MEMO_FLOORS + BUF_DATA]
+    ld r1, [ctx + CTX_MEMO_FLOORS + BUF_LEN]
+    mov r2, r0
+    add r2, r1
+    add r1, LFD_SIZE
+    st [ctx + CTX_MEMO_FLOORS + BUF_LEN], r1
+    st [r2 + LFD_SUF], s0
+    st [r2 + LFD_FLOOR], s1
+.done:
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+.fast_ret:
+    return
+
+; ============================================================================
+; 3. Build lifecycle, validation, replay, save, and LRU eviction/compaction
+; ============================================================================
+
+; memo_begin_build(r0 = top_node_count)
+;   Initializes persistent MemoHdr on first use, increments build_id,
+;   allocates per-build CTX_MEMO_CFLS array, and resets per-build counters.
+memo_begin_build:
+    begin
+    push s0
+    push s1
+    mov s0, r0                              ; top_count
+    ld s1, [ctx + CTX_MEMO_BASE]
+    jeq s1, 0, .ret
+    ; Check MemoHdr.magic
+    ld r0, [s1 + MH_MAGIC]
+    set r1, MEMO_MAGIC
+    jeq r0, r1, .inited
+    ; First-time initialization of persistent MemoHdr
+    st [s1 + MH_MAGIC], r1
+    set r0, 0
+    st [s1 + MH_COUNT], r0
+    st [s1 + MH_BUILD_ID], r0
+    ld r2, [s1 + MH_MAX_AGE]
+    jne r2, 0, .has_age
+    set r2, 32
+    st [s1 + MH_MAX_AGE], r2
+.has_age:
+    st [s1 + MH_ACTIVE], r0
+    st [s1 + MH_POOL_POS], r0
+    mov r2, s1
+    add r2, MEMO_TAB_OFF
+    st [s1 + MH_TAB], r2
+    ; Zero hash table (MEMO_TAB_N * 8 = 131072 bytes)
+    mov r0, r2
+    set r1, MEMO_TAB_N
+    shl r1, 3
+    call mem_zero
+    ; Set up pool_a and pool_b half-spaces
+    ld r2, [ctx + CTX_MEMO_SIZE]
+    sub r2, MEMO_POOL_OFF
+    shr r2, 1
+    and r2, -16                             ; 16-byte aligned half-space capacity
+    mov r3, s1
+    add r3, MEMO_POOL_OFF
+    st [s1 + MH_POOL_A], r3
+    add r3, r2
+    st [s1 + MH_POOL_B], r3
+    st [s1 + MH_POOL_CAP], r2
+.inited:
+    ld r0, [s1 + MH_BUILD_ID]
+    add r0, 1
+    st [s1 + MH_BUILD_ID], r0
+    ; Reset per-build stats
+    set r0, 0
+    st [ctx + CTX_MEMO_CELLS], r0
+    st [ctx + CTX_MEMO_EXEC], r0
+    st [ctx + CTX_MEMO_REUSE], r0
+    st [ctx + CTX_MEMO_REC], r0
+    ; Allocate per-build cell_fls array in arena_p
+    mov r1, s0
+    add r1, 1
+    st [ctx + CTX_MEMO_CFLN], r1
+    shl r1, 3
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    call arena_alloc
+    st [ctx + CTX_MEMO_CFLS], r0
+.ret:
+    pop s1
+    pop s0
+    return
+
+; memo_val_matches(r0 = entry_base, r1 = pers_st_ptr, r2 = Val* cur) -> r0 = 1 if equal else 0
+;   pers_st_ptr points to the `st` field of PersSymDep (offset +16) or PersGDep (offset +32):
+;     [0]=st, [8]=k, [16]=v, [24]=b_off, [32]=cls_off, [40]=cls_len
+memo_val_matches:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r0                              ; entry_base
+    mov s1, r1                              ; pers_st_ptr
+    mov s2, r2                              ; cur Val*
+    ld r0, [s2 + VAL_ST]
+    ld r1, [s1 + 0]
+    jne r0, r1, .no
+    jeq r0, VAL_UNK, .yes
+    jeq r0, VAL_BYTES, .chk_bytes
+    ; VAL_INT: compare k, adjusted v, and cls
+    ld r0, [s2 + VAL_K]
+    ld r1, [s1 + 8]
+    jne r0, r1, .no
+    ld r2, [s2 + VAL_V]
+    jeq r0, 0, .cmp_v
+    ld r3, [ctx + CTX_CELL_POS0]
+    sub r2, r3
+.cmp_v:
+    ld r3, [s1 + 16]
+    jne r2, r3, .no
+    ; Compare class name
+    ld r4, [s2 + VAL_CLS]
+    ld r5, [s1 + 32]                        ; cls_off
+    jeq r4, 0, .cur_nocls
+    jeq r5, 0, .no
+    ld r2, [s1 + 40]                        ; cls_len
+    ld r3, [r4 + SYM_LEN]
+    jne r2, r3, .no
+    ld r0, [r4 + SYM_NAME]
+    mov r1, s0
+    add r1, r5
+    call mem_eq
+    jmp .ret
+.cur_nocls:
+    jne r5, 0, .no
+    jmp .yes
+.chk_bytes:
+    ld r0, [s2 + VAL_V]
+    ld r1, [s1 + 16]
+    jne r0, r1, .no
+    jeq r0, 0, .yes
+    mov r2, r0
+    ld r0, [s2 + VAL_B]
+    mov r1, s0
+    ld r3, [s1 + 24]                        ; b_off
+    add r1, r3
+    call mem_eq
+    jmp .ret
+.yes:
+    set r0, 1
+    jmp .ret
+.no:
+    set r0, 0
+.ret:
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; memo_valid(r0 = MemoEntry*) -> r0 = 1 if valid else 0
+memo_valid:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; MemoEntry* e
+    ; 1. Check abspos
+    ld r0, [s0 + ME_ABSPOS_USED]
+    jeq r0, 0, .chk_reads
+    ld r0, [s0 + ME_ABSPOS]
+    ld r1, [ctx + CTX_CELL_POS0]
+    jne r0, r1, .fail
+
+.chk_reads:
+    ; Allocate 40-byte Val scratch on arena_s
+    mov r0, ctx
+    add r0, CTX_ARENA_S
+    set r1, VAL_SIZE
+    call arena_alloc
+    mov s4, r0                              ; Val* tmp
+
+    ld s1, [s0 + ME_NREADS]
+    ld s2, [s0 + ME_READS_OFF]
+    add s2, s0                              ; PersSymDep*
+    set s3, 0
+.rd_loop:
+    jae s3, s1, .chk_greads
+    mov r0, s0
+    ld r1, [s2 + PSD_NAME_OFF]
+    add r0, r1
+    ld r1, [s2 + PSD_NAME_LEN]
+    call sym_intern
+    mov r1, s4
+    call name_read
+    mov r0, s0
+    mov r1, s2
+    add r1, PSD_ST
+    mov r2, s4
+    call memo_val_matches
+    jeq r0, 0, .fail
+    add s2, PSD_SIZE
+    add s3, 1
+    jmp .rd_loop
+
+.chk_greads:
+    ld s1, [s0 + ME_NGREADS]
+    ld s2, [s0 + ME_GREADS_OFF]
+    add s2, s0                              ; PersGDep*
+    set s3, 0
+.gr_loop:
+    jae s3, s1, .chk_lreads
+    mov r0, s0
+    ld r1, [s2 + PGD_NAME_OFF]
+    add r0, r1
+    ld r1, [s2 + PGD_NAME_LEN]
+    call sym_intern
+    ld r4, [s2 + PGD_IS_MEM]
+    jne r4, 0, .gr_mem
+    mov r1, s4
+    call greg_read
+    jmp .gr_cmp
+.gr_mem:
+    ld r1, [s2 + PGD_IX]
+    mov r2, s4
+    call gmem_read
+.gr_cmp:
+    mov r0, s0
+    mov r1, s2
+    add r1, PGD_ST
+    mov r2, s4
+    call memo_val_matches
+    jeq r0, 0, .fail
+    add s2, PGD_SIZE
+    add s3, 1
+    jmp .gr_loop
+
+.chk_lreads:
+    ld s1, [s0 + ME_NLREADS]
+    ld s2, [s0 + ME_LREADS_OFF]
+    add s2, s0                              ; PersGDep*
+    set s3, 0
+.lr_loop:
+    jae s3, s1, .chk_rdeps
+    mov r0, s0
+    ld r1, [s2 + PGD_NAME_OFF]
+    add r0, r1
+    ld r1, [s2 + PGD_NAME_LEN]
+    call sym_intern
+    ld r4, [s2 + PGD_IS_MEM]
+    jne r4, 0, .lr_mem
+    mov r2, r0
+    add r2, SYM_GLAST
+    jmp .lr_cmp
+.lr_mem:
+    ld r1, [s2 + PGD_IX]
+    call gcell_of
+    mov r2, r0
+    add r2, GC_LAST
+.lr_cmp:
+    mov r0, s0
+    mov r1, s2
+    add r1, PGD_ST
+    call memo_val_matches
+    jeq r0, 0, .fail
+    add s2, PGD_SIZE
+    add s3, 1
+    jmp .lr_loop
+
+.chk_rdeps:
+    ld s1, [s0 + ME_NRDEPS]
+    ld s2, [s0 + ME_RDEPS_OFF]
+    add s2, s0                              ; PersRDep*
+    set s3, 0
+.rdep_loop:
+    jae s3, s1, .ok
+    mov r0, s0
+    ld r1, [s2 + PRD_NAME_OFF]
+    add r0, r1
+    ld r1, [s2 + PRD_NAME_LEN]
+    call sym_intern
+    call memo_rules_hash
+    ld r1, [s2 + PRD_RHASH]
+    jne r0, r1, .fail
+    add s2, PRD_SIZE
+    add s3, 1
+    jmp .rdep_loop
+
+.ok:
+    set r0, 1
+    jmp .ret
+.fail:
+    set r0, 0
+.ret:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; memo_lookup(r0 = u64 key) -> r0 = MemoEntry* or 0
+memo_lookup:
+    begin
+    push s0
+    push s1
+    mov s0, r0                              ; key
+    ld r1, [ctx + CTX_MEMO_BASE]
+    ld r1, [r1 + MH_TAB]
+    mov r2, s0
+    and r2, MEMO_TAB_MASK
+    shl r2, 3
+    add r1, r2
+    ld s1, [r1 + 0]                         ; MemoEntry* e
+.loop:
+    jeq s1, 0, .miss
+    ld r0, [s1 + ME_KEY]
+    jne r0, s0, .next
+    mov r0, s1
+    call memo_valid
+    jne r0, 0, .hit
+.next:
+    ld s1, [s1 + ME_NEXT]
+    jmp .loop
+.hit:
+    ld r0, [ctx + CTX_MEMO_BASE]
+    ld r0, [r0 + MH_BUILD_ID]
+    st [s1 + ME_LAST_USED], r0
+    mov r0, s1
+    jmp .ret
+.miss:
+    set r0, 0
+.ret:
+    pop s1
+    pop s0
+    return
+
+; memo_replay(r0 = MemoEntry*)
+memo_replay:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; MemoEntry* e
+
+    ; 1. Output bytes
+    ld r2, [s0 + ME_DATA_LEN]
+    jeq r2, 0, .do_flow
+    mov r0, ctx
+    add r0, CTX_OUT
+    mov r1, s0
+    ld r3, [s0 + ME_DATA_OFF]
+    add r1, r3
+    push r2
+    call buf_put
+    pop r2
+    ld r0, [ctx + CTX_POS]
+    add r0, r2
+    st [ctx + CTX_POS], r0
+
+.do_flow:
+    ; 2. Flow increment
+    ld r0, [s0 + ME_FLOW_INC]
+    jeq r0, 0, .do_gwrites
+    ld r0, [ctx + CTX_FLOW]
+    add r0, 1
+    st [ctx + CTX_FLOW], r0
+
+.do_gwrites:
+    ; 3. Replay ghost writes
+    ld s1, [s0 + ME_NGWRITES]
+    ld s2, [s0 + ME_GWRITES_OFF]
+    add s2, s0                              ; PersGDep*
+    set s3, 0
+.gw_loop:
+    jae s3, s1, .do_defs
+    ; Intern target symbol
+    mov r0, s0
+    ld r1, [s2 + PGD_NAME_OFF]
+    add r0, r1
+    ld r1, [s2 + PGD_NAME_LEN]
+    call sym_intern
+    mov s4, r0                              ; Sym*
+    ; Resolve class symbol if any
+    set r6, 0
+    ld r1, [s2 + PGD_CLS_OFF]
+    jeq r1, 0, .gw_nocls
+    mov r0, s0
+    add r0, r1
+    ld r1, [s2 + PGD_CLS_LEN]
+    call sym_intern
+    mov r6, r0
+.gw_nocls:
+    ld r0, [s2 + PGD_IS_MEM]
+    jne r0, 0, .gw_mem
+    ; Ghost register write
+    ld r0, [s2 + PGD_ST]
+    st [s4 + SYM_GVAL + VAL_ST], r0
+    ld r1, [s2 + PGD_K]
+    st [s4 + SYM_GVAL + VAL_K], r1
+    ld r2, [s2 + PGD_V]
+    jne r0, VAL_INT, .gw_r_noadj
+    jeq r1, 0, .gw_r_noadj
+    ld r3, [ctx + CTX_CELL_POS0]
+    add r2, r3
+.gw_r_noadj:
+    st [s4 + SYM_GVAL + VAL_V], r2
+    set r3, 0
+    jne r0, VAL_BYTES, .gw_r_nob
+    ld r3, [s2 + PGD_B_OFF]
+    add r3, s0
+.gw_r_nob:
+    st [s4 + SYM_GVAL + VAL_B], r3
+    st [s4 + SYM_GVAL + VAL_CLS], r6
+    ld r0, [ctx + CTX_ROUND]
+    st [s4 + SYM_GROUND], r0
+    ld r0, [ctx + CTX_FLOW]
+    st [s4 + SYM_GFLOW], r0
+    jmp .gw_next
+.gw_mem:
+    push r6
+    mov r0, s4
+    ld r1, [s2 + PGD_IX]
+    call gcell_of
+    pop r6
+    mov s4, r0                              ; GCell*
+    ld r0, [s2 + PGD_ST]
+    st [s4 + GC_VAL + VAL_ST], r0
+    ld r1, [s2 + PGD_K]
+    st [s4 + GC_VAL + VAL_K], r1
+    ld r2, [s2 + PGD_V]
+    jne r0, VAL_INT, .gw_m_noadj
+    jeq r1, 0, .gw_m_noadj
+    ld r3, [ctx + CTX_CELL_POS0]
+    add r2, r3
+.gw_m_noadj:
+    st [s4 + GC_VAL + VAL_V], r2
+    set r3, 0
+    jne r0, VAL_BYTES, .gw_m_nob
+    ld r3, [s2 + PGD_B_OFF]
+    add r3, s0
+.gw_m_nob:
+    st [s4 + GC_VAL + VAL_B], r3
+    st [s4 + GC_VAL + VAL_CLS], r6
+    ld r0, [ctx + CTX_ROUND]
+    st [s4 + GC_ROUND], r0
+.gw_next:
+    add s2, PGD_SIZE
+    add s3, 1
+    jmp .gw_loop
+
+.do_defs:
+    ; 4. Replay decrees
+    ld s1, [s0 + ME_NDEFS]
+    ld s2, [s0 + ME_DEFS_OFF]
+    add s2, s0                              ; PersSymDep*
+    set s3, 0
+.def_loop:
+    jae s3, s1, .do_floors
+    mov r0, s0
+    ld r1, [s2 + PSD_NAME_OFF]
+    add r0, r1
+    ld r1, [s2 + PSD_NAME_LEN]
+    call sym_intern
+    mov s4, r0                              ; Sym*
+    set r3, 0
+    ld r1, [s2 + PSD_CLS_OFF]
+    jeq r1, 0, .def_nocls
+    mov r0, s0
+    add r0, r1
+    ld r1, [s2 + PSD_CLS_LEN]
+    call sym_intern
+    mov r3, r0
+.def_nocls:
+    mov r0, s4
+    ld r1, [s2 + PSD_V]
+    ld r2, [s2 + PSD_K]
+    jeq r2, 0, .def_noadj
+    ld r4, [ctx + CTX_CELL_POS0]
+    add r1, r4
+.def_noadj:
+    call decree
+    add s2, PSD_SIZE
+    add s3, 1
+    jmp .def_loop
+
+.do_floors:
+    ; 5. Replay ratchet floor updates
+    ld s1, [s0 + ME_NFLOORS]
+    ld s2, [s0 + ME_FLOORS_OFF]
+    add s2, s0                              ; PersFDep*
+    set s3, 0
+.fl_loop:
+    jae s3, s1, .do_scope
+    mov r0, s0
+    ld r1, [s2 + PFD_SUF_OFF]
+    add r0, r1                              ; NUL-terminated suffix
+    call floor_sym
+    mov s4, r0                              ; Sym* fl
+    ld r1, [s4 + SYM_FLOOR]
+    ld r2, [s2 + PFD_FLOOR]
+    jeq r1, r2, .fl_next
+    st [s4 + SYM_FLOOR], r2
+    set r0, 1
+    st [ctx + CTX_CHANGED], r0
+    st [ctx + CTX_MOVED], r0
+    ld r0, [ctx + CTX_CELL]
+    mov r1, s0
+    ld r3, [s2 + PFD_SUF_OFF]
+    add r1, r3
+    mov r2, s4
+    call memo_track_cell_floor
+.fl_next:
+    add s2, PFD_SIZE
+    add s3, 1
+    jmp .fl_loop
+
+.do_scope:
+    ; 6. Restore scope, org, and errors
+    mov r0, s0
+    ld r1, [s0 + ME_SCOPE_OFF]
+    add r0, r1
+    ld r1, [s0 + ME_SCOPE_LEN]
+    call sym_intern
+    st [ctx + CTX_SCOPE], r0
+
+    ld r0, [s0 + ME_HAS_ORG]
+    jeq r0, 0, .do_errs
+    st [ctx + CTX_HAS_ORG], r0
+    ld r0, [s0 + ME_ORG]
+    st [ctx + CTX_ORG], r0
+
+.do_errs:
+    ld r2, [s0 + ME_ERRS_LEN]
+    jeq r2, 0, .done
+    mov r0, ctx
+    add r0, CTX_ERRS
+    mov r1, s0
+    ld r3, [s0 + ME_ERRS_OFF]
+    add r1, r3
+    call buf_put
+
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- Helper: copy (ptr, len) into MemoEntry blob at offset cursor s4 ----
+; memo_blob_put(r0 = entry_base, r1 = cursor_off, r2 = src_ptr, r3 = len, r4 = nul_term) -> r0 = new_cursor
+memo_blob_put:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r0                              ; entry_base
+    mov s1, r1                              ; cursor_off
+    mov s2, r3                              ; len
+    push r4
+    jeq s2, 0, .after_cp
+    mov r0, s0
+    add r0, s1
+    mov r1, r2
+    mov r2, s2
+    call mem_copy
+    add s1, s2
+.after_cp:
+    pop r4
+    jeq r4, 0, .ret
+    mov r0, s0
+    add r0, s1
+    set r1, 0
+    st1 [r0 + 0], r1
+    add s1, 1
+.ret:
+    mov r0, s1
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; memo_save(r0 = u64 key, r1 = out0, r2 = err0)
+;   Packs live per-cell dependencies, output bytes, and errors into one contiguous
+;   MemoEntry in the active half-space and links it into MemoHdr.tab.
+memo_save:
+    begin
+    ld r3, [ctx + CTX_MEMO_UNCACH]
+    jne r3, 0, .fast_ret
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; key
+    mov s1, r1                              ; out0
+    mov s2, r2                              ; err0
+
+    ; ---- Pass 1: compute total_sz ----
+    set s3, ME_SIZE                         ; total_sz
+
+    ; Scope string
+    ld r0, [ctx + CTX_SCOPE]
+    ld r0, [r0 + SYM_LEN]
+    add s3, r0
+
+    ; c_reads
+    ld r0, [ctx + CTX_MEMO_READS + BUF_DATA]
+    ld r1, [ctx + CTX_MEMO_READS + BUF_LEN]
+    set r2, 0
+.sz_rd:
+    jae r2, r1, .sz_gr_init
+    add s3, PSD_SIZE
+    mov r3, r0
+    add r3, r2
+    ld r4, [r3 + LSD_SYM]
+    ld r4, [r4 + SYM_LEN]
+    add s3, r4
+    ld r4, [r3 + LSD_VAL + VAL_CLS]
+    jeq r4, 0, .sz_rd_b
+    ld r4, [r4 + SYM_LEN]
+    add s3, r4
+.sz_rd_b:
+    ld r4, [r3 + LSD_VAL + VAL_ST]
+    jne r4, VAL_BYTES, .sz_rd_n
+    ld r4, [r3 + LSD_VAL + VAL_V]
+    add s3, r4
+.sz_rd_n:
+    add r2, LSD_SIZE
+    jmp .sz_rd
+
+.sz_gr_init:
+    ld r0, [ctx + CTX_MEMO_GREADS + BUF_DATA]
+    ld r1, [ctx + CTX_MEMO_GREADS + BUF_LEN]
+    set r2, 0
+.sz_gr:
+    jae r2, r1, .sz_lr_init
+    add s3, PGD_SIZE
+    mov r3, r0
+    add r3, r2
+    ld r4, [r3 + LGD_SYM]
+    ld r4, [r4 + SYM_LEN]
+    add s3, r4
+    ld r4, [r3 + LGD_VAL + VAL_CLS]
+    jeq r4, 0, .sz_gr_b
+    ld r4, [r4 + SYM_LEN]
+    add s3, r4
+.sz_gr_b:
+    ld r4, [r3 + LGD_VAL + VAL_ST]
+    jne r4, VAL_BYTES, .sz_gr_n
+    ld r4, [r3 + LGD_VAL + VAL_V]
+    add s3, r4
+.sz_gr_n:
+    add r2, LGD_SIZE
+    jmp .sz_gr
+
+.sz_lr_init:
+    ld r0, [ctx + CTX_MEMO_LREADS + BUF_DATA]
+    ld r1, [ctx + CTX_MEMO_LREADS + BUF_LEN]
+    set r2, 0
+.sz_lr:
+    jae r2, r1, .sz_rdep_init
+    add s3, PGD_SIZE
+    mov r3, r0
+    add r3, r2
+    ld r4, [r3 + LGD_SYM]
+    ld r4, [r4 + SYM_LEN]
+    add s3, r4
+    ld r4, [r3 + LGD_VAL + VAL_CLS]
+    jeq r4, 0, .sz_lr_b
+    ld r4, [r4 + SYM_LEN]
+    add s3, r4
+.sz_lr_b:
+    ld r4, [r3 + LGD_VAL + VAL_ST]
+    jne r4, VAL_BYTES, .sz_lr_n
+    ld r4, [r3 + LGD_VAL + VAL_V]
+    add s3, r4
+.sz_lr_n:
+    add r2, LGD_SIZE
+    jmp .sz_lr
+
+.sz_rdep_init:
+    ld r0, [ctx + CTX_MEMO_RDEPS + BUF_DATA]
+    ld r1, [ctx + CTX_MEMO_RDEPS + BUF_LEN]
+    set r2, 0
+.sz_rdep:
+    jae r2, r1, .sz_def_init
+    add s3, PRD_SIZE
+    mov r3, r0
+    add r3, r2
+    ld r4, [r3 + LRD_HEAD]
+    ld r4, [r4 + SYM_LEN]
+    add s3, r4
+    add r2, LRD_SIZE
+    jmp .sz_rdep
+
+.sz_def_init:
+    ld r0, [ctx + CTX_MEMO_DEFS + BUF_DATA]
+    ld r1, [ctx + CTX_MEMO_DEFS + BUF_LEN]
+    set r2, 0
+.sz_def:
+    jae r2, r1, .sz_gw_init
+    add s3, PSD_SIZE
+    mov r3, r0
+    add r3, r2
+    ld r4, [r3 + LSD_SYM]
+    ld r4, [r4 + SYM_LEN]
+    add s3, r4
+    ld r4, [r3 + LSD_VAL + VAL_CLS]
+    jeq r4, 0, .sz_def_n
+    ld r4, [r4 + SYM_LEN]
+    add s3, r4
+.sz_def_n:
+    add r2, LSD_SIZE
+    jmp .sz_def
+
+.sz_gw_init:
+    ld r0, [ctx + CTX_MEMO_GWRITES + BUF_DATA]
+    ld r1, [ctx + CTX_MEMO_GWRITES + BUF_LEN]
+    set r2, 0
+.sz_gw:
+    jae r2, r1, .sz_fl_init
+    add s3, PGD_SIZE
+    mov r3, r0
+    add r3, r2
+    ld r4, [r3 + LGD_SYM]
+    ld r4, [r4 + SYM_LEN]
+    add s3, r4
+    ld r4, [r3 + LGD_VAL + VAL_CLS]
+    jeq r4, 0, .sz_gw_b
+    ld r4, [r4 + SYM_LEN]
+    add s3, r4
+.sz_gw_b:
+    ld r4, [r3 + LGD_VAL + VAL_ST]
+    jne r4, VAL_BYTES, .sz_gw_n
+    ld r4, [r3 + LGD_VAL + VAL_V]
+    add s3, r4
+.sz_gw_n:
+    add r2, LGD_SIZE
+    jmp .sz_gw
+
+.sz_fl_init:
+    ld r0, [ctx + CTX_MEMO_FLOORS + BUF_DATA]
+    ld r1, [ctx + CTX_MEMO_FLOORS + BUF_LEN]
+    set r2, 0
+.sz_fl:
+    jae r2, r1, .sz_data
+    add s3, PFD_SIZE
+    mov r3, r0
+    add r3, r2
+    push r0
+    push r1
+    push r2
+    ld r0, [r3 + LFD_SUF]
+    call cstr_len
+    add r0, 1                               ; include NUL terminator
+    add s3, r0
+    pop r2
+    pop r1
+    pop r0
+    add r2, LFD_SIZE
+    jmp .sz_fl
+
+.sz_data:
+    ld r0, [ctx + CTX_OUT + BUF_LEN]
+    sub r0, s1
+    add s3, r0
+    ld r0, [ctx + CTX_ERRS + BUF_LEN]
+    sub r0, s2
+    add s3, r0
+    ; Align total_sz up to 8 bytes
+    add s3, 7
+    and s3, -8
+
+    ; ---- Allocate contiguous block from active half-space ----
+    ld r4, [ctx + CTX_MEMO_BASE]
+    ld r5, [r4 + MH_POOL_POS]
+    mov r6, r5
+    add r6, s3
+    ld r0, [r4 + MH_POOL_CAP]
+    jgt r6, r0, .done                        ; pool full: skip saving (memo_evict will compact)
+    st [r4 + MH_POOL_POS], r6
+    ld r0, [r4 + MH_ACTIVE]
+    ld r1, [r4 + MH_POOL_A]
+    jeq r0, 0, .got_pool
+    ld r1, [r4 + MH_POOL_B]
+.got_pool:
+    add r1, r5
+    mov r6, r1                              ; MemoEntry* e
+
+    ; Zero header
+    push r6
+    mov r0, r6
+    set r1, ME_SIZE
+    call mem_zero
+    pop r6
+
+    ; Populate scalar header fields
+    st [r6 + ME_KEY], s0
+    st [r6 + ME_TOTAL_SZ], s3
+    ld r0, [ctx + CTX_MEMO_BASE]
+    ld r0, [r0 + MH_BUILD_ID]
+    st [r6 + ME_LAST_USED], r0
+    ld r0, [ctx + CTX_MEMO_ABSPOS]
+    st [r6 + ME_ABSPOS_USED], r0
+    ld r0, [ctx + CTX_CELL_POS0]
+    st [r6 + ME_ABSPOS], r0
+    ld r0, [ctx + CTX_MEMO_FLOWI]
+    st [r6 + ME_FLOW_INC], r0
+    ld r0, [ctx + CTX_HAS_ORG]
+    st [r6 + ME_HAS_ORG], r0
+    ld r0, [ctx + CTX_ORG]
+    st [r6 + ME_ORG], r0
+
+    ; Reserve fixed-size array regions first, then append strings/data at str_cur (s4)
+    ; Array cursor = s3 (reuse s3 for arr_cur, compute str_cur right after all arrays)
+    set r0, ME_SIZE
+    st [r6 + ME_READS_OFF], r0
+    ld r1, [ctx + CTX_MEMO_READS + BUF_LEN]
+    set r2, LSD_SIZE
+    div r1, r2
+    st [r6 + ME_NREADS], r1
+    mul r1, PSD_SIZE
+    add r0, r1
+
+    st [r6 + ME_GREADS_OFF], r0
+    ld r1, [ctx + CTX_MEMO_GREADS + BUF_LEN]
+    set r2, LGD_SIZE
+    div r1, r2
+    st [r6 + ME_NGREADS], r1
+    mul r1, PGD_SIZE
+    add r0, r1
+
+    st [r6 + ME_LREADS_OFF], r0
+    ld r1, [ctx + CTX_MEMO_LREADS + BUF_LEN]
+    set r2, LGD_SIZE
+    div r1, r2
+    st [r6 + ME_NLREADS], r1
+    mul r1, PGD_SIZE
+    add r0, r1
+
+    st [r6 + ME_RDEPS_OFF], r0
+    ld r1, [ctx + CTX_MEMO_RDEPS + BUF_LEN]
+    set r2, LRD_SIZE
+    div r1, r2
+    st [r6 + ME_NRDEPS], r1
+    mul r1, PRD_SIZE
+    add r0, r1
+
+    st [r6 + ME_DEFS_OFF], r0
+    ld r1, [ctx + CTX_MEMO_DEFS + BUF_LEN]
+    set r2, LSD_SIZE
+    div r1, r2
+    st [r6 + ME_NDEFS], r1
+    mul r1, PSD_SIZE
+    add r0, r1
+
+    st [r6 + ME_GWRITES_OFF], r0
+    ld r1, [ctx + CTX_MEMO_GWRITES + BUF_LEN]
+    set r2, LGD_SIZE
+    div r1, r2
+    st [r6 + ME_NGWRITES], r1
+    mul r1, PGD_SIZE
+    add r0, r1
+
+    st [r6 + ME_FLOORS_OFF], r0
+    ld r1, [ctx + CTX_MEMO_FLOORS + BUF_LEN]
+    set r2, LFD_SIZE
+    div r1, r2
+    st [r6 + ME_NFLOORS], r1
+    mul r1, PFD_SIZE
+    add r0, r1
+
+    mov s4, r0                              ; s4 = byte cursor for strings & output/errs
+    mov s3, r6                              ; s3 = MemoEntry* e (preserved across calls!)
+
+    ; Write scope string
+    st [s3 + ME_SCOPE_OFF], s4
+    ld r4, [ctx + CTX_SCOPE]
+    ld r3, [r4 + SYM_LEN]
+    st [s3 + ME_SCOPE_LEN], r3
+    mov r0, s3
+    mov r1, s4
+    ld r2, [r4 + SYM_NAME]
+    set r4, 0
+    call memo_blob_put
+    mov s4, r0
+
+    ; Write output bytes
+    ld r3, [ctx + CTX_OUT + BUF_LEN]
+    sub r3, s1
+    st [s3 + ME_DATA_LEN], r3
+    st [s3 + ME_DATA_OFF], s4
+    jeq r3, 0, .wr_errs
+    mov r0, s3
+    mov r1, s4
+    ld r2, [ctx + CTX_OUT + BUF_DATA]
+    add r2, s1
+    set r4, 0
+    call memo_blob_put
+    mov s4, r0
+
+.wr_errs:
+    ld r3, [ctx + CTX_ERRS + BUF_LEN]
+    sub r3, s2
+    st [s3 + ME_ERRS_LEN], r3
+    st [s3 + ME_ERRS_OFF], s4
+    jeq r3, 0, .wr_reads
+    mov r0, s3
+    mov r1, s4
+    ld r2, [ctx + CTX_ERRS + BUF_DATA]
+    add r2, s2
+    set r4, 0
+    call memo_blob_put
+    mov s4, r0
+
+.wr_reads:
+    ; Pack c_reads -> PersSymDep[]
+    mov r0, s3
+    mov r1, s4
+    mov r2, ctx
+    add r2, CTX_MEMO_READS
+    ld r3, [s3 + ME_READS_OFF]
+    call memo_pack_symdeps
+    mov s4, r0
+
+    ; Pack c_defs -> PersSymDep[]
+    mov r0, s3
+    mov r1, s4
+    mov r2, ctx
+    add r2, CTX_MEMO_DEFS
+    ld r3, [s3 + ME_DEFS_OFF]
+    call memo_pack_symdeps
+    mov s4, r0
+
+    ; Pack c_greads -> PersGDep[]
+    mov r0, s3
+    mov r1, s4
+    mov r2, ctx
+    add r2, CTX_MEMO_GREADS
+    ld r3, [s3 + ME_GREADS_OFF]
+    call memo_pack_gdeps
+    mov s4, r0
+
+    ; Pack c_lreads -> PersGDep[]
+    mov r0, s3
+    mov r1, s4
+    mov r2, ctx
+    add r2, CTX_MEMO_LREADS
+    ld r3, [s3 + ME_LREADS_OFF]
+    call memo_pack_gdeps
+    mov s4, r0
+
+    ; Pack c_gwrites -> PersGDep[]
+    mov r0, s3
+    mov r1, s4
+    mov r2, ctx
+    add r2, CTX_MEMO_GWRITES
+    ld r3, [s3 + ME_GWRITES_OFF]
+    call memo_pack_gdeps
+    mov s4, r0
+
+    ; Pack c_rdeps -> PersRDep[]
+    ld s1, [ctx + CTX_MEMO_RDEPS + BUF_DATA]
+    ld s2, [ctx + CTX_MEMO_RDEPS + BUF_LEN]
+    ld r5, [s3 + ME_RDEPS_OFF]
+    add r5, s3
+    set r6, 0
+.pk_rdep:
+    jae r6, s2, .pk_floors_init
+    mov r4, s1
+    add r4, r6
+    ld r2, [r4 + LRD_HEAD]
+    ld r3, [r2 + SYM_LEN]
+    st [r5 + PRD_NAME_OFF], s4
+    st [r5 + PRD_NAME_LEN], r3
+    ld r0, [r4 + LRD_RHASH]
+    st [r5 + PRD_RHASH], r0
+    push r5
+    push r6
+    mov r0, s3
+    mov r1, s4
+    ld r2, [r2 + SYM_NAME]
+    set r4, 0
+    call memo_blob_put
+    mov s4, r0
+    pop r6
+    pop r5
+    add r5, PRD_SIZE
+    add r6, LRD_SIZE
+    jmp .pk_rdep
+
+.pk_floors_init:
+    ld s1, [ctx + CTX_MEMO_FLOORS + BUF_DATA]
+    ld s2, [ctx + CTX_MEMO_FLOORS + BUF_LEN]
+    ld r5, [s3 + ME_FLOORS_OFF]
+    add r5, s3
+    set r6, 0
+.pk_fl:
+    jae r6, s2, .link_entry
+    mov r4, s1
+    add r4, r6
+    push r4
+    push r5
+    push r6
+    ld r0, [r4 + LFD_SUF]
+    call cstr_len
+    mov r3, r0                              ; suf_len
+    pop r6
+    pop r5
+    pop r4
+    st [r5 + PFD_SUF_OFF], s4
+    st [r5 + PFD_SUF_LEN], r3
+    ld r0, [r4 + LFD_FLOOR]
+    st [r5 + PFD_FLOOR], r0
+    push r5
+    push r6
+    mov r0, s3
+    mov r1, s4
+    ld r2, [r4 + LFD_SUF]
+    set r4, 1                               ; NUL-terminate suffix
+    call memo_blob_put
+    mov s4, r0
+    pop r6
+    pop r5
+    add r5, PFD_SIZE
+    add r6, LFD_SIZE
+    jmp .pk_fl
+
+.link_entry:
+    ; Insert MemoEntry* s3 into MemoHdr.tab[key & MEMO_TAB_MASK]
+    ld r0, [ctx + CTX_MEMO_BASE]
+    ld r1, [r0 + MH_TAB]
+    mov r2, s0
+    and r2, MEMO_TAB_MASK
+    shl r2, 3
+    add r1, r2
+    ld r3, [r1 + 0]
+    st [s3 + ME_NEXT], r3
+    st [r1 + 0], s3
+    ld r3, [r0 + MH_COUNT]
+    add r3, 1
+    st [r0 + MH_COUNT], r3
+
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+.fast_ret:
+    return
+
+; memo_pack_symdeps(r0 = entry_base, r1 = str_cur, r2 = Buf*, r3 = dst_off) -> r0 = new_str_cur
+memo_pack_symdeps:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; entry_base
+    mov s1, r1                              ; str_cur
+    ld s2, [r2 + BUF_DATA]                  ; LiveSymDep*
+    ld s3, [r2 + BUF_LEN]                   ; byte len
+    mov s4, s0
+    add s4, r3                              ; PersSymDep* dst
+    set r6, 0
+.loop:
+    jae r6, s3, .done
+    mov r5, s2
+    add r5, r6
+    ; Sym name
+    ld r2, [r5 + LSD_SYM]
+    ld r3, [r2 + SYM_LEN]
+    st [s4 + PSD_NAME_OFF], s1
+    st [s4 + PSD_NAME_LEN], r3
+    push r5
+    push r6
+    mov r0, s0
+    mov r1, s1
+    ld r2, [r2 + SYM_NAME]
+    set r4, 0
+    call memo_blob_put
+    mov s1, r0
+    pop r6
+    pop r5
+    ; Val fields
+    ld r0, [r5 + LSD_VAL + VAL_ST]
+    st [s4 + PSD_ST], r0
+    ld r1, [r5 + LSD_VAL + VAL_K]
+    st [s4 + PSD_K], r1
+    ld r2, [r5 + LSD_VAL + VAL_V]
+    st [s4 + PSD_V], r2
+    set r3, 0
+    st [s4 + PSD_B_OFF], r3
+    jne r0, VAL_BYTES, .chk_cls
+    jeq r2, 0, .chk_cls
+    st [s4 + PSD_B_OFF], s1
+    push r5
+    push r6
+    mov r0, s0
+    mov r1, s1
+    ld r3, [r5 + LSD_VAL + VAL_V]
+    ld r2, [r5 + LSD_VAL + VAL_B]
+    set r4, 0
+    call memo_blob_put
+    mov s1, r0
+    pop r6
+    pop r5
+.chk_cls:
+    set r3, 0
+    st [s4 + PSD_CLS_OFF], r3
+    st [s4 + PSD_CLS_LEN], r3
+    ld r2, [r5 + LSD_VAL + VAL_CLS]
+    jeq r2, 0, .next
+    ld r3, [r2 + SYM_LEN]
+    st [s4 + PSD_CLS_OFF], s1
+    st [s4 + PSD_CLS_LEN], r3
+    push r6
+    mov r0, s0
+    mov r1, s1
+    ld r2, [r2 + SYM_NAME]
+    set r4, 0
+    call memo_blob_put
+    mov s1, r0
+    pop r6
+.next:
+    add s4, PSD_SIZE
+    add r6, LSD_SIZE
+    jmp .loop
+.done:
+    mov r0, s1
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; memo_pack_gdeps(r0 = entry_base, r1 = str_cur, r2 = Buf*, r3 = dst_off) -> r0 = new_str_cur
+memo_pack_gdeps:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; entry_base
+    mov s1, r1                              ; str_cur
+    ld s2, [r2 + BUF_DATA]                  ; LiveGDep*
+    ld s3, [r2 + BUF_LEN]                   ; byte len
+    mov s4, s0
+    add s4, r3                              ; PersGDep* dst
+    set r6, 0
+.loop:
+    jae r6, s3, .done
+    mov r5, s2
+    add r5, r6
+    ld r2, [r5 + LGD_SYM]
+    ld r3, [r2 + SYM_LEN]
+    st [s4 + PGD_NAME_OFF], s1
+    st [s4 + PGD_NAME_LEN], r3
+    ld r0, [r5 + LGD_IX]
+    st [s4 + PGD_IX], r0
+    ld r0, [r5 + LGD_IS_MEM]
+    st [s4 + PGD_IS_MEM], r0
+    push r5
+    push r6
+    mov r0, s0
+    mov r1, s1
+    ld r2, [r2 + SYM_NAME]
+    set r4, 0
+    call memo_blob_put
+    mov s1, r0
+    pop r6
+    pop r5
+    ; Val fields
+    ld r0, [r5 + LGD_VAL + VAL_ST]
+    st [s4 + PGD_ST], r0
+    ld r1, [r5 + LGD_VAL + VAL_K]
+    st [s4 + PGD_K], r1
+    ld r2, [r5 + LGD_VAL + VAL_V]
+    st [s4 + PGD_V], r2
+    set r3, 0
+    st [s4 + PGD_B_OFF], r3
+    jne r0, VAL_BYTES, .chk_cls
+    jeq r2, 0, .chk_cls
+    st [s4 + PGD_B_OFF], s1
+    push r5
+    push r6
+    mov r0, s0
+    mov r1, s1
+    ld r3, [r5 + LGD_VAL + VAL_V]
+    ld r2, [r5 + LGD_VAL + VAL_B]
+    set r4, 0
+    call memo_blob_put
+    mov s1, r0
+    pop r6
+    pop r5
+.chk_cls:
+    set r3, 0
+    st [s4 + PGD_CLS_OFF], r3
+    st [s4 + PGD_CLS_LEN], r3
+    ld r2, [r5 + LGD_VAL + VAL_CLS]
+    jeq r2, 0, .next
+    ld r3, [r2 + SYM_LEN]
+    st [s4 + PGD_CLS_OFF], s1
+    st [s4 + PGD_CLS_LEN], r3
+    push r6
+    mov r0, s0
+    mov r1, s1
+    ld r2, [r2 + SYM_NAME]
+    set r4, 0
+    call memo_blob_put
+    mov s1, r0
+    pop r6
+.next:
+    add s4, PGD_SIZE
+    add r6, LGD_SIZE
+    jmp .loop
+.done:
+    mov r0, s1
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; memo_evict()
+;   Unlinks entries with (build_id - last_used > max_age).
+;   If active half-space exceeds 50% capacity, compacts live entries into alternate half-space.
+memo_evict:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    ld s0, [ctx + CTX_MEMO_BASE]
+    jeq s0, 0, .ret
+    ld s1, [s0 + MH_MAX_AGE]
+    jlt s1, 0, .ret
+    ld s2, [s0 + MH_BUILD_ID]
+    ld s3, [s0 + MH_TAB]
+    set s4, 0                               ; bucket i = 0..MEMO_TAB_N-1
+.ev_bkt:
+    jae s4, MEMO_TAB_N, .chk_compact
+    mov r0, s4
+    shl r0, 3
+    add r0, s3                              ; MemoEntry** pp
+.ev_chain:
+    ld r1, [r0 + 0]                         ; e = *pp
+    jeq r1, 0, .ev_next_b
+    ld r2, [r1 + ME_LAST_USED]
+    mov r3, s2
+    sub r3, r2
+    jle r3, s1, .ev_keep
+    ; Unlink e
+    ld r4, [r1 + ME_NEXT]
+    st [r0 + 0], r4
+    ld r4, [s0 + MH_COUNT]
+    sub r4, 1
+    st [s0 + MH_COUNT], r4
+    jmp .ev_chain
+.ev_keep:
+    mov r0, r1                              ; pp = &e->next (ME_NEXT == 0)
+    jmp .ev_chain
+.ev_next_b:
+    add s4, 1
+    jmp .ev_bkt
+
+.chk_compact:
+    ld r0, [s0 + MH_POOL_POS]
+    ld r1, [s0 + MH_POOL_CAP]
+    shr r1, 1
+    jle r0, r1, .ret
+    ; Compact surviving entries into alternate half-space
+    ld r0, [s0 + MH_ACTIVE]
+    xor r0, 1
+    st [s0 + MH_ACTIVE], r0
+    ld s1, [s0 + MH_POOL_A]
+    jeq r0, 0, .got_dst
+    ld s1, [s0 + MH_POOL_B]
+.got_dst:
+    set s2, 0                               ; dst_pos
+    set s4, 0                               ; bucket i
+.cp_bkt:
+    jae s4, MEMO_TAB_N, .cp_done
+    mov r0, s4
+    shl r0, 3
+    add r0, s3                              ; MemoEntry** pp
+.cp_chain:
+    ld r1, [r0 + 0]                         ; old e
+    jeq r1, 0, .cp_next_b
+    ld r2, [r1 + ME_TOTAL_SZ]
+    mov r3, s1
+    add r3, s2                              ; new e
+    add s2, r2
+    push r0
+    push r3
+    mov r0, r3
+    ; r1 = old e, r2 = total_sz
+    call mem_copy
+    pop r3
+    pop r0
+    st [r0 + 0], r3                         ; *pp = new e
+    mov r0, r3                              ; pp = &new_e->next (ME_NEXT == 0)
+    jmp .cp_chain
+.cp_next_b:
+    add s4, 1
+    jmp .cp_bkt
+.cp_done:
+    st [s0 + MH_POOL_POS], s2
+
+.ret:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return

@@ -942,12 +942,76 @@ static int run_probe_mode(const char *lib_path) {
   return 0;
 }
 
+/* ---- Resident --session mode (SPEC §10.1 over self-hosted src/memo.fi) ---- */
+
+extern void fiat_memo_enable(fiat *f, int on);
+extern void fiat_memo_reset(fiat *f);
+extern void fiat_memo_maxage(fiat *f, int64_t max_age);
+extern int64_t fiat_memo_count(fiat *f);
+extern void fiat_last_counts(fiat *f, int64_t *rounds, int64_t *cells, int64_t *executed, int64_t *reused);
+
+static int run_session_mode(void) {
+  fiat_dev dev = {0};
+  dev.open = cli_open; dev.read = cli_read; dev.close = cli_close;
+  fiat *f = fiat_new(&dev);
+  if (!f) { fprintf(stderr, "fiat: fiat_new failed\n"); return 1; }
+  fiat_memo_enable(f, 1);
+
+  char line[1024];
+  while (fgets(line, sizeof line, stdin)) {
+    size_t ll = strlen(line);
+    while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
+    if (!strncmp(line, "PUT ", 4)) {
+      char *sp = strrchr(line + 4, ' ');
+      if (!sp) continue;
+      *sp = 0;
+      const char *path = line + 4;
+      size_t len = (size_t)strtoull(sp + 1, NULL, 10);
+      char *buf = malloc(len + 1);
+      if (!buf) break;
+      if (len && fread(buf, 1, len, stdin) != len) { free(buf); break; }
+      buf[len] = 0;
+      fiat_put(f, path, buf, (int64_t)len);
+      free(buf);
+    } else if (!strcmp(line, "RESET")) {
+      fiat_memo_reset(f);
+    } else if (!strncmp(line, "MAXAGE ", 7)) {
+      fiat_memo_maxage(f, strtoll(line + 7, NULL, 10));
+    } else if (!strcmp(line, "MEMO_COUNT")) {
+      printf("MEMO %lld\n", (long long)fiat_memo_count(f));
+      fflush(stdout);
+    } else if (!strncmp(line, "BUILD ", 6)) {
+      const char *root = line + 6;
+      int64_t rc = fiat_build(f, root);
+      int64_t rounds = 0, cells = 0, executed = 0, reused = 0;
+      fiat_last_counts(f, &rounds, &cells, &executed, &reused);
+      if (rc != 0) {
+        fiat_bytes diag = fiat_diag(f);
+        const uint8_t *dp = diag.data;
+        int64_t dn = diag.size;
+        if (dn >= 6 && !memcmp(dp, "fiat: ", 6)) { dp += 6; dn -= 6; }
+        printf("ERR %lld %lld %lld %lld %lld\n",
+               (long long)rounds, (long long)cells, (long long)executed, (long long)reused, (long long)dn);
+        if (dn > 0) fwrite(dp, 1, (size_t)dn, stdout);
+      } else {
+        fiat_bytes out = fiat_out(f);
+        printf("OK %lld %lld %lld %lld %lld\n",
+               (long long)rounds, (long long)cells, (long long)executed, (long long)reused, (long long)out.size);
+        if (out.size > 0) fwrite(out.data, 1, (size_t)out.size, stdout);
+      }
+      fflush(stdout);
+    }
+  }
+  fiat_free(f);
+  return 0;
+}
+
 /* ---- Main CLI ---- */
 
 int main(int argc, char **argv) {
   const char *withs[16]; int nwith = 0;
   const char *trace_out = NULL, *why_tgt = NULL, *prov_out = NULL, *names_out = NULL, *probe_lib = NULL;
-  int opt_listing = 0, opt_prov_note = 0, opt_dwarf = 0, opt_cov = 0, opt_stats = 0;
+  int opt_listing = 0, opt_prov_note = 0, opt_dwarf = 0, opt_cov = 0, opt_stats = 0, opt_session = 0;
   int i = 1;
   while (i < argc && argv[i][0] == '-') {
     if (strcmp(argv[i], "--with") == 0 && i + 1 < argc) { if (nwith < 16) withs[nwith++] = argv[++i]; i++; }
@@ -956,6 +1020,7 @@ int main(int argc, char **argv) {
     else if (strcmp(argv[i], "--provenance") == 0 && i + 1 < argc) { prov_out = argv[++i]; i++; }
     else if (strcmp(argv[i], "--names") == 0 && i + 1 < argc) { names_out = argv[++i]; i++; }
     else if (strcmp(argv[i], "--probe") == 0 && i + 1 < argc) { probe_lib = argv[++i]; i++; }
+    else if (strcmp(argv[i], "--session") == 0) { opt_session = 1; i++; }
     else if (strcmp(argv[i], "--listing") == 0) { opt_listing = 1; i++; }
     else if (strcmp(argv[i], "--provenance-note") == 0) { opt_prov_note = 1; i++; }
     else if (strcmp(argv[i], "--dwarf") == 0) { opt_dwarf = 1; i++; }
@@ -963,6 +1028,7 @@ int main(int argc, char **argv) {
     else if (strcmp(argv[i], "--stats") == 0) { opt_stats = 1; i++; }
     else { fprintf(stderr, "fiat: unknown option %s\n", argv[i]); return 2; }
   }
+  if (opt_session) return run_session_mode();
   if (probe_lib) return run_probe_mode(probe_lib);
   if (i + 2 > argc) {
     fprintf(stderr, "usage: fiat [OPTION...] IN.fi OUT [ARG...]\n");

@@ -5,6 +5,7 @@
 ; The exchange mapping is shared with one child at a time. The live image,
 ; stack, source and register snapshot are private to the parent.
 
+let HAS_MEMO = 0                          ; each compile runs in a fresh child
 let REPL_X64 = ELF_MACHINE == 62
 let REPL_RV = ELF_MACHINE == 243
 let REPL_NATIVE_TARGET = REPL_X64 + 2*REPL_RV
@@ -82,7 +83,7 @@ let REPL_RULE = 22
 let REPL_COMPLETE_RULE = 23
 let REPL_MATCH_LIMIT = 32
 
-let CTX_REPL_SOURCE = CTX_TRACE_EX + 80    ; after the core's trace record scratch
+let CTX_REPL_SOURCE = CTX_CORE_END
 let CTX_REPL_TOP = CTX_REPL_SOURCE + 8
 let CTX_REPL_FILE = CTX_REPL_SOURCE + 16
 let CTX_REPL_FILE_DATA = CTX_REPL_SOURCE + 24

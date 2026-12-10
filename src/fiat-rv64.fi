@@ -12,6 +12,7 @@ include "../lib/lira-rv64.fi"
 include "../lib/std.fi"
 include "../lib/elf.fi"
 include "../lib/linux.fi"
+let HAS_MEMO = 0
 include "main.fi"
 
 image_end:
