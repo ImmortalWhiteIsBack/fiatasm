@@ -9,6 +9,8 @@
 ;   r6..r9  : callee-saved general-purpose registers
 ;   r10     : read-only frame pointer
 
+include "types.fi"
+
 let r0  : reg = 0
 let r1  : reg = 1
 let r2  : reg = 2
@@ -23,11 +25,20 @@ let r10 : reg = 10
 
 ; ---- Core 8-byte eBPF instruction encoder ----
 
-@says "8-byte eBPF instruction: op(1) | (src<<4)|dst(1) | off(2) | imm(4)"
+bitfield BpfRegs :: t.u8
+    bits BpfRegs.dst :: 4
+    bits BpfRegs.src :: 4
+bitfield.end
+
+@says "8-byte eBPF instruction: op(1) | BpfRegs(dst:4, src:4)(1) | off(2) | imm(4)"
 @from "RFC 9669, §3 Instruction Encoding"
 rule bpf.insn op, dst, src, off, imm
     assert fits(16, off) & fits(32, imm)
-    emit 1, op, (src << 4) | dst
+    emit 1, op
+    pack.start BpfRegs
+    pack.set BpfRegs.dst, dst
+    pack.set BpfRegs.src, src
+    pack.emit
     emit 2, off
     emit 4, imm
 end
