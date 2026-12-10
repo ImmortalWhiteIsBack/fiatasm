@@ -87,6 +87,7 @@ For execution, install QEMU user mode on Linux, or run `make repl-qemu-image` on
 | `GROWTH.md` | Beyond the plan: more CPUs, WebAssembly, GPUs, depth |
 | `AGENTS.md` | Working rules |
 | `docs/ISA_PROTOCOL.md` | Protocol & agentic playbook for contributing ISA coverage and new ISAs via PR |
+| `docs/SPECIALIZATION.md` | Interleaving portable Lira with native assembly specialization (patterns & caveats) |
 | `docs/isa/*.json` | Formal Schema v2 ISA manifests & official manual refs (`tools/extract_isa_spec.py`, `tools/isa_coverage.py`) |
 | `src/` | **Self-hosted Fiat core in portable Lira** with Linux x64, AArch64 and RISC-V 64 entry points, and macOS arm64 |
 | `seed/fiat0.c` | **The C99 bootstrap & reference CLI.** Implements SPEC 1–6, 11–13 (`--trace`, `--why`, `--listing`, `--provenance`, `--coverage`, `--probe`, `--session`) |
