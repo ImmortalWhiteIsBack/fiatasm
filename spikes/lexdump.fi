@@ -1,0 +1,172 @@
+; lexdump.fi – M1 step 2 gate harness: loads arg(1) with `src/lex.fi` and dumps tokens to stdout.
+;
+; Layer: portable Lira.
+; Output format: one line per non-empty source line, tokens separated by spaces:
+;   N<hex>   for NUM
+;   S<hex>   for STR (hex-encoded bytes)
+;   I<text>  for ID
+;   O<text>  for OP
+
+include "../src/state.fi"
+include "../src/mem.fi"
+include "../src/lex.fi"
+
+; out_str(ptr=r0, len=r1) – append bytes to CTX_OUT. Preserves s0..s4.
+out_str:
+    begin
+    mov r2, r1
+    mov r1, r0
+    mov r0, ctx
+    add r0, CTX_OUT
+    call buf_put
+    return
+
+; out_ch(c=r0) – append 1 byte to CTX_OUT. Preserves s0..s4.
+out_ch:
+    begin
+    mov r1, r0
+    mov r0, ctx
+    add r0, CTX_OUT
+    call buf_put1
+    return
+
+; out_hex64(v=r0) – append 16 lowercase hex digits to CTX_OUT. Preserves s0..s4.
+out_hex64:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    set s1, 16
+.loop:
+    mov r0, s0
+    shr r0, 60
+    shl s0, 4
+    add r0, '0'
+    jle r0, '9', .d
+    add r0, 39
+.d:
+    call out_ch
+    sub s1, 1
+    jne s1, 0, .loop
+    pop s1
+    pop s0
+    return
+
+; out_hex_bytes(ptr=r0, len=r1) – append 2*len lowercase hex digits to CTX_OUT. Preserves s0..s4.
+out_hex_bytes:
+    begin
+    push s0
+    push s1
+    mov s0, r0
+    mov s1, r1
+.loop:
+    jeq s1, 0, .done
+    ld1 r2, [s0 + 0]
+    mov r0, r2
+    shr r0, 4
+    add r0, '0'
+    jle r0, '9', .hi
+    add r0, 39
+.hi:
+    push r2
+    call out_ch
+    pop r2
+    mov r0, r2
+    and r0, 15
+    add r0, '0'
+    jle r0, '9', .lo
+    add r0, 39
+.lo:
+    call out_ch
+    add s0, 1
+    sub s1, 1
+    jmp .loop
+.done:
+    pop s1
+    pop s0
+    return
+
+main:
+    begin
+    call lex_init
+    set r0, 1
+    dev DEV_ARG
+    jeq r0, 0, .usage
+    set r1, 0
+    call load_file
+
+    ; Iterate over all loaded lines in CTX_LINES
+    ld s0, [ctx + CTX_LINES + BUF_DATA]     ; Line* cursor
+    ld s1, [ctx + CTX_LINES + BUF_LEN]
+    add s1, s0                              ; Line* end
+
+.line_loop:
+    jae s0, s1, .flush
+    ld s2, [s0 + LINE_TOKS]                 ; Tok* cursor
+    ld s3, [s0 + LINE_N]                    ; remaining tokens
+    set s4, 0                               ; token index on line
+
+.tok_loop:
+    jeq s3, 0, .end_line
+    jeq s4, 0, .no_sp
+    set r0, ' '
+    call out_ch
+.no_sp:
+    ld r0, [s2 + TOK_K]
+    jeq r0, TOK_NUM_K, .t_num
+    jeq r0, TOK_STR_K, .t_str
+    jeq r0, TOK_ID_K, .t_id
+    ; TOK_OP_K
+    set r0, 'O'
+    call out_ch
+    ld r2, [s2 + TOK_V]
+    ld r0, [r2 + SYM_NAME]
+    ld r1, [r2 + SYM_LEN]
+    call out_str
+    jmp .next_tok
+
+.t_num:
+    set r0, 'N'
+    call out_ch
+    ld r0, [s2 + TOK_V]
+    call out_hex64
+    jmp .next_tok
+
+.t_str:
+    set r0, 'S'
+    call out_ch
+    ld r0, [s2 + TOK_V]
+    ld r1, [s2 + TOK_N]
+    call out_hex_bytes
+    jmp .next_tok
+
+.t_id:
+    set r0, 'I'
+    call out_ch
+    ld r2, [s2 + TOK_V]
+    ld r0, [r2 + SYM_NAME]
+    ld r1, [r2 + SYM_LEN]
+    call out_str
+
+.next_tok:
+    add s2, TOK_SIZE
+    sub s3, 1
+    add s4, 1
+    jmp .tok_loop
+
+.end_line:
+    set r0, 10
+    call out_ch
+    add s0, LINE_SIZE
+    jmp .line_loop
+
+.flush:
+    set r0, 1                               ; stdout
+    ld r1, [ctx + CTX_OUT + BUF_DATA]
+    ld r2, [ctx + CTX_OUT + BUF_LEN]
+    dev DEV_WRITE
+    return
+
+.usage:
+    set r0, 2
+    dev DEV_EXIT

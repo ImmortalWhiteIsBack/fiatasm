@@ -11,7 +11,7 @@ build/fiat0: seed/fiat0.c
 build/fiat0-san: seed/fiat0.c
 	$(CC) -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@ $<
 smoke: lux                              # needs no Python
-check: fiat0 conform lux blocks lexer memcheck embed wasm twins settle semantics observe translate reverse
+check: fiat0 conform lux blocks lexer memcheck lexdump embed wasm twins settle semantics observe translate reverse
 	@echo ALL GREEN
 conform: fiat0
 	python3 tests/run.py $(F)
@@ -31,6 +31,8 @@ lexer: build/lexer-x64 build/lexer-a64
 memcheck: build/memcheck-x64 build/memcheck-a64
 	test "`build/memcheck-x64`" = "mem ok"
 	test "`$(QA) build/memcheck-a64`" = "mem ok"
+lexdump: build/lexdump-x64 build/lexdump-a64
+	python3 spikes/lexdump_check.py
 embed: build/embed-x64.bin build/embed-a64.bin
 	gcc -O2 -w -o build/embed-x64 spikes/embed.c && build/embed-x64 build/embed-x64.bin
 	aarch64-linux-gnu-gcc -O2 -w -static -o build/embed-a64 spikes/embed.c && $(QA) build/embed-a64 build/embed-a64.bin
@@ -44,4 +46,5 @@ settle semantics observe translate reverse: build/fiat0
 clean:
 	rm -rf build
 build/memcheck-x64 build/memcheck-a64: src/*.fi spikes/memcheck.fi
-.PHONY: fiat0 smoke check conform lux blocks lexer memcheck embed wasm twins settle semantics observe translate reverse clean
+build/lexdump-x64 build/lexdump-a64: src/*.fi spikes/lexdump.fi
+.PHONY: fiat0 smoke check conform lux blocks lexer memcheck lexdump embed wasm twins settle semantics observe translate reverse clean

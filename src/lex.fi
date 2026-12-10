@@ -1,0 +1,759 @@
+; lex.fi – Symbol interning, file loading, SPEC §2 lexer, annotations and includes (PLAN M1 step 2).
+;
+; Layer: portable Lira (names only r0..r6, s0..s4, ctx).
+; Depends on: `dev.fi`, `state.fi`, `mem.fi`.
+;
+; Calling convention:
+;   All public functions preserve s0..s4 and clobber only r0..r6.
+;
+; Public functions:
+;   lex_init()                                – allocate symbol table and intern lexer keywords
+;   sym_intern(ptr=r0, len=r1) -> r0 (Sym*)   – intern byte string into permanent symbol table
+;   slurp_file(path=r0, out_len_ptr=r1) -> r0 – read file into NUL-terminated buffer (0 on error)
+;   lex_line(start=r0, end=r1, file=r2, lineno=r3, out_n_ptr=r4) -> r0 (Tok*)
+;   load_file(path=r0, depth=r1)              – load file, expand includes, skip annotations, append to CTX_LINES
+;   die_msg(file=r0, lineno=r1, msg=r2)       – print diagnostic to stderr and exit 1
+
+; ---- Fatal diagnostic helper ----
+
+; write_cstr_err(s=r0) – write NUL-terminated string to stderr (fd 2). Preserves s0..s4.
+write_cstr_err:
+    begin
+    push s0
+    mov s0, r0
+    call cstr_len
+    mov r2, r0
+    set r0, 2
+    mov r1, s0
+    dev DEV_WRITE
+    pop s0
+    return
+
+; write_u64_err(n=r0) – write unsigned decimal integer to stderr (fd 2). Preserves s0..s4.
+write_u64_err:
+    begin
+    push s0
+    push s1
+    mov s0, r0                              ; s0 = value
+    mov s1, ctx
+    add s1, 160                             ; 32-byte scratch at ctx+160..191
+    add s1, 31                              ; write backwards from end
+    set r1, 0
+    st1 [s1 + 0], r1
+    jne s0, 0, .loop
+    sub s1, 1
+    set r1, '0'
+    st1 [s1 + 0], r1
+    jmp .emit
+.loop:
+    jeq s0, 0, .emit
+    mov r0, s0
+    set r1, 10
+    rem r0, r1                              ; r0 = digit
+    div s0, r1                              ; s0 /= 10
+    add r0, '0'
+    sub s1, 1
+    st1 [s1 + 0], r0
+    jmp .loop
+.emit:
+    mov r0, s1
+    call write_cstr_err
+    pop s1
+    pop s0
+    return
+
+; die_msg(file=r0, lineno=r1, msg=r2) – print "fiat: [file:line: ]msg\n" to stderr and exit 1.
+die_msg:
+    begin
+    push s0
+    push s1
+    push s2
+    mov s0, r0
+    mov s1, r1
+    mov s2, r2
+    lea r0, str_fiat_pfx
+    call write_cstr_err
+    jeq s0, 0, .no_where
+    mov r0, s0
+    call write_cstr_err
+    lea r0, str_colon
+    call write_cstr_err
+    mov r0, s1
+    call write_u64_err
+    lea r0, str_colon_sp
+    call write_cstr_err
+.no_where:
+    mov r0, s2
+    call write_cstr_err
+    lea r0, str_nl
+    call write_cstr_err
+    set r0, 1
+    dev DEV_EXIT
+
+; ---- Symbol table ----
+
+; lex_init() – initialise symbol table and cache `include` and `@` symbols. Preserves s0..s4.
+lex_init:
+    begin
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, SYMTAB_N
+    shl r1, 3                               ; SYMTAB_N * 8 bytes
+    call arena_alloc
+    st [ctx + CTX_SYMTAB], r0
+    lea r0, str_kw_include
+    set r1, 7
+    call sym_intern
+    st [ctx + CTX_KW_INC], r0
+    lea r0, str_kw_at
+    set r1, 1
+    call sym_intern
+    st [ctx + CTX_KW_AT], r0
+    return
+
+; sym_intern(ptr=r0, len=r1) -> r0 (Sym*). Preserves s0..s4.
+sym_intern:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; s0 = ptr
+    mov s1, r1                              ; s1 = len
+
+    ; 64-bit FNV-1a hash
+    set s2, 0xcbf29ce484222325
+    set r2, 0x100000001b3
+    set r3, 0
+.hash_loop:
+    jae r3, s1, .hash_done
+    mov r4, s0
+    add r4, r3
+    ld1 r4, [r4 + 0]
+    xor s2, r4
+    mul s2, r2
+    add r3, 1
+    jmp .hash_loop
+.hash_done:
+    ; s3 = &symtab[hash & SYMTAB_MASK]
+    mov r0, s2
+    and r0, SYMTAB_MASK
+    shl r0, 3
+    ld s3, [ctx + CTX_SYMTAB]
+    add s3, r0                              ; s3 = bucket pointer (&head)
+    ld s4, [s3 + 0]                         ; s4 = current Sym*
+
+.search:
+    jeq s4, 0, .create
+    ld r0, [s4 + SYM_HASH]
+    jne r0, s2, .next
+    ld r0, [s4 + SYM_LEN]
+    jne r0, s1, .next
+    ld r0, [s4 + SYM_NAME]
+    mov r1, s0
+    mov r2, s1
+    call mem_eq
+    jne r0, 0, .found
+.next:
+    ld s4, [s4 + SYM_NEXT]
+    jmp .search
+
+.create:
+    ; Allocate Sym on permanent arena
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, SYM_SIZE
+    call arena_alloc
+    mov s4, r0
+    ; Allocate NUL-terminated copy of name
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    mov r1, s1
+    add r1, 1
+    call arena_alloc
+    st [s4 + SYM_NAME], r0
+    mov r1, s0
+    mov r2, s1
+    call mem_copy
+    st [s4 + SYM_LEN], s1
+    st [s4 + SYM_HASH], s2
+    ld r0, [s3 + 0]
+    st [s4 + SYM_NEXT], r0
+    st [s3 + 0], s4
+
+.found:
+    mov r0, s4
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- File slurping ----
+
+; slurp_file(path=r0, out_len_ptr=r1) -> r0 (char* NUL-terminated, or 0 on error). Preserves s0..s4.
+slurp_file:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    mov s0, r1                              ; s0 = out_len_ptr
+    set r1, 0                               ; O_RDONLY
+    dev DEV_OPEN
+    jlt r0, 0, .open_fail
+    mov s1, r0                              ; s1 = fd
+
+    ; Allocate a temporary Buf header on scratch? Better: keep a local 24-byte Buf on arena P
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    set r1, BUF_SIZE
+    call arena_alloc
+    mov s2, r0                              ; s2 = Buf*
+    ; 64 KiB read chunk on arena S? Or read straight into s2 via buf_grow!
+.read_loop:
+    mov r0, s2
+    set r1, 65536
+    call buf_grow
+    mov r0, s1                              ; fd
+    ld r1, [s2 + BUF_DATA]
+    ld r3, [s2 + BUF_LEN]
+    add r1, r3                              ; dst = data + len
+    set r2, 65536
+    dev DEV_READ
+    jlt r0, 0, .read_err
+    jeq r0, 0, .eof
+    ld r3, [s2 + BUF_LEN]
+    add r3, r0
+    st [s2 + BUF_LEN], r3
+    jmp .read_loop
+
+.eof:
+    mov r0, s1
+    dev DEV_CLOSE
+    ld s3, [s2 + BUF_LEN]                   ; s3 = file byte length
+    mov r0, s2
+    set r1, 0
+    call buf_put1                           ; append NUL terminator
+    jeq s0, 0, .no_outlen
+    st [s0 + 0], s3
+.no_outlen:
+    ld r0, [s2 + BUF_DATA]
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+.read_err:
+    mov r0, s1
+    dev DEV_CLOSE
+.open_fail:
+    set r0, 0
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- Character helpers ----
+
+; is_idc(c=r0) -> r0 (1 if [A-Za-z0-9_.], else 0). Preserves s0..s4.
+is_idc:
+    begin
+    jlt r0, '.', .no
+    jeq r0, '.', .yes
+    jlt r0, '0', .no
+    jle r0, '9', .yes
+    jlt r0, 'A', .no
+    jle r0, 'Z', .yes
+    jeq r0, '_', .yes
+    jlt r0, 'a', .no
+    jle r0, 'z', .yes
+.no:
+    set r0, 0
+    return
+.yes:
+    set r0, 1
+    return
+
+; hex_val(c=r0) -> r0 (0..15, or 99 if not hex digit). Preserves s0..s4.
+hex_val:
+    begin
+    jlt r0, '0', .bad
+    jle r0, '9', .dig
+    jlt r0, 'A', .bad
+    jle r0, 'F', .up
+    jlt r0, 'a', .bad
+    jle r0, 'f', .lo
+.bad:
+    set r0, 99
+    return
+.dig:
+    sub r0, '0'
+    return
+.up:
+    sub r0, 'A'
+    add r0, 10
+    return
+.lo:
+    sub r0, 'a'
+    add r0, 10
+    return
+
+; is_op1(c=r0) -> r0 (1 if single-char SPEC §2 operator, else 0). Preserves s0..s4.
+is_op1:
+    begin
+    lea r1, str_ops1
+.loop:
+    ld1 r2, [r1 + 0]
+    jeq r2, 0, .no
+    jeq r2, r0, .yes
+    add r1, 1
+    jmp .loop
+.yes:
+    set r0, 1
+    return
+.no:
+    set r0, 0
+    return
+
+; ---- Line lexer (SPEC §2) ----
+
+; lex_line(start=r0, end=r1, file=r2, lineno=r3, out_n_ptr=r4) -> r0 (Tok*). Preserves s0..s4.
+lex_line:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    push r4                                 ; save out_n_ptr on stack
+    push r3                                 ; save lineno on stack
+    push r2                                 ; save file on stack
+    mov s0, r0                              ; s0 = cursor s
+    mov s1, r1                              ; s1 = end e
+
+    ; Allocate worst-case token array: (e - s + 1) * TOK_SIZE on permanent arena
+    mov r1, s1
+    sub r1, s0
+    add r1, 1
+    mul r1, TOK_SIZE
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    call arena_alloc
+    mov s2, r0                              ; s2 = Tok* base
+    mov s3, r0                              ; s3 = current Tok* write pointer
+    set s4, 0                               ; s4 = token count
+
+.loop:
+    jae s0, s1, .done
+    ld1 r0, [s0 + 0]                        ; c = *s
+    jeq r0, ' ', .ws
+    jeq r0, 9, .ws                          ; '\t'
+    jeq r0, 13, .ws                         ; '\r'
+    jeq r0, ';', .done                      ; comment to end of line
+
+    ; Check digit -> number literal
+    jlt r0, '0', .not_num
+    jle r0, '9', .do_num
+.not_num:
+    ; Check identifier start [A-Za-z_.]
+    mov r5, r0
+    call is_idc
+    jne r0, 0, .do_id
+    mov r0, r5
+
+    ; Check string literal "..."
+    jeq r0, 34, .do_str
+    ; Check character literal 'x'
+    jeq r0, 39, .do_chr
+
+    ; Operator: check 2-char operators => << >> == != <= >=
+    mov r1, s0
+    add r1, 1
+    jae r1, s1, .op_one
+    ld1 r2, [r1 + 0]                        ; next char
+    jeq r2, '=', .op2_eq
+    jeq r2, '>', .op2_gt
+    jne r2, '<', .op_one
+    jne r0, '<', .op_one
+    jmp .op_two
+.op2_gt:
+    jeq r0, '>', .op_two
+    jeq r0, '=', .op_two
+    jmp .op_one
+.op2_eq:
+    jeq r0, '=', .op_two
+    jeq r0, '!', .op_two
+    jeq r0, '<', .op_two
+    jne r0, '>', .op_one
+.op_two:
+    mov r0, s0
+    set r1, 2
+    add s0, 2
+    jmp .emit_op
+
+.op_one:
+    mov r5, r0
+    call is_op1
+    jeq r0, 0, .bad_char
+    mov r0, s0
+    set r1, 1
+    add s0, 1
+.emit_op:
+    call sym_intern
+    set r1, TOK_OP_K
+    st [s3 + TOK_K], r1
+    st [s3 + TOK_V], r0
+    add s3, TOK_SIZE
+    add s4, 1
+    jmp .loop
+
+.ws:
+    add s0, 1
+    jmp .loop
+
+.do_num:
+    ; Determine base: 10, 16 (0x...), or 2 (0b...) matching seed/fiat0.c exactly
+    set r4, 10                              ; r4 = base
+    mov r5, s0                              ; r5 = digit cursor d
+    jne r0, '0', .num_scan
+    mov r1, s0
+    add r1, 2
+    jae r1, s1, .num_scan
+    ld1 r2, [s0 + 1]
+    or r2, 32
+    jeq r2, 'x', .chk_hex
+    jne r2, 'b', .num_scan
+    ld1 r3, [s0 + 2]
+    jeq r3, '0', .is_bin
+    jeq r3, '1', .is_bin
+    jne r3, '_', .num_scan
+.is_bin:
+    set r4, 2
+    add r5, 2
+    jmp .num_scan
+.chk_hex:
+    ld1 r0, [s0 + 2]
+    jeq r0, '_', .is_hex
+    call hex_val
+    jae r0, 16, .num_scan
+.is_hex:
+    set r4, 16
+    add r5, 2
+
+.num_scan:
+    set r6, 0                               ; r6 = accumulated value v
+.num_loop:
+    jae r5, s1, .num_done
+    ld1 r0, [r5 + 0]
+    jeq r0, '_', .num_skip
+    call hex_val
+    jae r0, r4, .num_done
+    mul r6, r4
+    add r6, r0
+.num_skip:
+    add r5, 1
+    jmp .num_loop
+.num_done:
+    mov s0, r5
+    set r1, TOK_NUM_K
+    st [s3 + TOK_K], r1
+    st [s3 + TOK_V], r6
+    add s3, TOK_SIZE
+    add s4, 1
+    jmp .loop
+
+.do_id:
+    mov r6, s0                              ; r6 = start b
+    add s0, 1
+.id_loop:
+    jae s0, s1, .id_done
+    ld1 r0, [s0 + 0]
+    call is_idc
+    jeq r0, 0, .id_done
+    add s0, 1
+    jmp .id_loop
+.id_done:
+    mov r0, r6
+    mov r1, s0
+    sub r1, r6
+    call sym_intern
+    set r1, TOK_ID_K
+    st [s3 + TOK_K], r1
+    st [s3 + TOK_V], r0
+    add s3, TOK_SIZE
+    add s4, 1
+    jmp .loop
+
+.do_str:
+    add s0, 1
+    mov r6, s0                              ; r6 = start of string content
+.str_loop:
+    jae s0, s1, .bad_char                   ; unterminated string
+    ld1 r0, [s0 + 0]
+    jeq r0, 34, .str_done
+    add s0, 1
+    jmp .str_loop
+.str_done:
+    mov r1, s0
+    sub r1, r6                              ; length
+    add s0, 1                               ; skip closing '"'
+    set r2, TOK_STR_K
+    st [s3 + TOK_K], r2
+    st [s3 + TOK_V], r6
+    st [s3 + TOK_N], r1
+    add s3, TOK_SIZE
+    add s4, 1
+    jmp .loop
+
+.do_chr:
+    mov r1, s0
+    add r1, 2
+    jae r1, s1, .bad_char
+    ld1 r2, [s0 + 1]
+    jeq r2, 39, .bad_char                   ; '' is invalid
+    ld1 r3, [s0 + 2]
+    jne r3, 39, .bad_char
+    add s0, 3
+    set r1, TOK_NUM_K
+    st [s3 + TOK_K], r1
+    st [s3 + TOK_V], r2
+    add s3, TOK_SIZE
+    add s4, 1
+    jmp .loop
+
+.bad_char:
+    pop r0                                  ; file
+    pop r1                                  ; lineno
+    pop r4                                  ; discard out_n_ptr
+    lea r2, str_bad_char
+    call die_msg
+
+.done:
+    pop r2                                  ; discard file
+    pop r3                                  ; discard lineno
+    pop r4                                  ; out_n_ptr
+    st [r4 + 0], s4
+    mov r0, s2
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- File loader with include expansion & annotation skipping ----
+
+; load_file(path=r0, depth=r1) – load file and append non-empty lines to CTX_LINES. Preserves s0..s4.
+load_file:
+    begin
+    push s0
+    push s1
+    push s2
+    push s3
+    push s4
+    mov s0, r0                              ; s0 = path (NUL-terminated)
+    mov s1, r1                              ; s1 = include depth
+
+    jle s1, 64, .depth_ok
+    mov r0, s0
+    set r1, 1
+    lea r2, str_inc_cycle
+    call die_msg
+.depth_ok:
+    ; Slurp file; store byte length on permanent arena? Use stack-free scratch slot?
+    ; Allocate 16 bytes on arena S for out_len/tok_n temp (or ctx+192, ctx+200!)
+    ; Note: recursive load_file saves everything in registers/stack before recursing.
+    mov r0, s0
+    mov r1, ctx
+    add r1, 192                             ; temp slot for file length
+    call slurp_file
+    jne r0, 0, .read_ok
+    set r0, 0
+    set r1, 0
+    lea r2, str_cant_read
+    call die_msg
+.read_ok:
+    mov s2, r0                              ; s2 = cursor in file data
+    ld s3, [ctx + 192]
+    add s3, s2                              ; s3 = end of file data
+
+    ; Intern path so LINE_FILE is stable
+    mov r0, s0
+    call cstr_len
+    mov r1, r0
+    mov r0, s0
+    call sym_intern
+    ld s0, [r0 + SYM_NAME]                  ; s0 = interned path char*
+    set s4, 0                               ; s4 = 1-based line number
+
+.line_loop:
+    jgt s2, s3, .done
+    add s4, 1
+    ; Find '\n' or s3
+    mov r1, s2
+.find_nl:
+    jae r1, s3, .got_nl
+    ld1 r2, [r1 + 0]
+    jeq r2, 10, .got_nl
+    add r1, 1
+    jmp .find_nl
+.got_nl:
+    push r1                                 ; save line end q
+    mov r0, s2                              ; start
+    ; r1 = end q
+    mov r2, s0                              ; file
+    mov r3, s4                              ; lineno
+    mov r4, ctx
+    add r4, 200                             ; temp slot for token count
+    call lex_line
+    mov r5, r0                              ; r5 = Tok*
+    ld r6, [ctx + 200]                      ; r6 = token count
+    pop r1                                  ; restore q
+    mov s2, r1
+    add s2, 1                               ; advance past '\n'
+    jeq r6, 0, .line_loop                   ; skip blank/comment lines
+
+    ; Check annotation: first token is OP '@'
+    ld r0, [r5 + TOK_K]
+    jne r0, TOK_OP_K, .not_at
+    ld r0, [r5 + TOK_V]
+    ld r1, [ctx + CTX_KW_AT]
+    jne r0, r1, .not_at
+    jlt r6, 2, .bad_at
+    ld r0, [r5 + TOK_SIZE + TOK_K]
+    jne r0, TOK_ID_K, .bad_at
+    jmp .line_loop                          ; valid annotation: skip (inert)
+.bad_at:
+    mov r0, s0
+    mov r1, s4
+    lea r2, str_bad_at
+    call die_msg
+
+.not_at:
+    ; Check include: first token is ID 'include'
+    ld r0, [r5 + TOK_K]
+    jne r0, TOK_ID_K, .append_line
+    ld r0, [r5 + TOK_V]
+    ld r1, [ctx + CTX_KW_INC]
+    jne r0, r1, .append_line
+    jne r6, 2, .bad_inc
+    ld r0, [r5 + TOK_SIZE + TOK_K]
+    jne r0, TOK_STR_K, .bad_inc
+
+    ; Build relative or absolute include path in permanent arena
+    ld r2, [r5 + TOK_SIZE + TOK_V]          ; inc_str ptr
+    ld r3, [r5 + TOK_SIZE + TOK_N]          ; inc_str len
+    push r2
+    push r3
+    ; Check if inc_str starts with '/'
+    set r4, 0                               ; r4 = dir prefix len
+    jeq r3, 0, .no_dir
+    ld1 r0, [r2 + 0]
+    jeq r0, '/', .no_dir
+    ; Find last '/' in s0 (current file path)
+    mov r0, s0
+    call cstr_len
+    mov r4, r0
+.find_sl:
+    jeq r4, 0, .no_dir
+    sub r4, 1
+    mov r0, s0
+    add r0, r4
+    ld1 r0, [r0 + 0]
+    jne r0, '/', .find_sl
+    add r4, 1                               ; include the '/'
+.no_dir:
+    pop r3                                  ; inc_str len
+    pop r2                                  ; inc_str ptr
+    push r2
+    push r3
+    push r4
+    mov r1, r4
+    add r1, r3
+    add r1, 1                               ; + NUL
+    mov r0, ctx
+    add r0, CTX_ARENA_P
+    call arena_alloc
+    mov r5, r0                              ; r5 = new path buffer
+    pop r4                                  ; dir prefix len
+    push r5
+    push r4
+    mov r1, s0
+    mov r2, r4
+    call mem_copy                           ; copy dir prefix
+    pop r4
+    pop r5
+    pop r3                                  ; inc_str len
+    pop r2                                  ; inc_str ptr
+    push r5
+    mov r0, r5
+    add r0, r4
+    mov r1, r2
+    mov r2, r3
+    call mem_copy                           ; copy inc_str
+    pop r0                                  ; r0 = new path (already NUL-terminated by arena_alloc)
+    mov r1, s1
+    add r1, 1
+    call load_file
+    jmp .line_loop
+
+.bad_inc:
+    mov r0, s0
+    mov r1, s4
+    lea r2, str_bad_inc
+    call die_msg
+
+.append_line:
+    ; Build 32-byte Line record in scratch at ctx+208..239 and append to CTX_LINES
+    mov r1, ctx
+    add r1, 208
+    st [r1 + LINE_TOKS], r5
+    st [r1 + LINE_N], r6
+    st [r1 + LINE_FILE], s0
+    st [r1 + LINE_NUM], s4
+    mov r0, ctx
+    add r0, CTX_LINES
+    set r2, LINE_SIZE
+    call buf_put
+    jmp .line_loop
+
+.done:
+    pop s4
+    pop s3
+    pop s2
+    pop s1
+    pop s0
+    return
+
+; ---- String constants ----
+
+str_fiat_pfx:
+    emit 1, "fiat: ", 0
+str_colon:
+    emit 1, ":", 0
+str_colon_sp:
+    emit 1, ": ", 0
+str_nl:
+    emit 1, 10, 0
+str_kw_include:
+    emit 1, "include", 0
+str_kw_at:
+    emit 1, "@", 0
+str_ops1:
+    emit 1, "-+*/%&|^~!<>=()[],:$@#{}?", 0
+str_bad_char:
+    emit 1, "bad character", 0
+str_inc_cycle:
+    emit 1, "include cycle", 0
+str_cant_read:
+    emit 1, "cannot read file", 0
+str_bad_at:
+    emit 1, "an annotation is @word ...", 0
+str_bad_inc:
+    emit 1, "include ", 34, "path", 34, 0
+align 4

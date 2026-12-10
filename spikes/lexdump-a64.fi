@@ -1,0 +1,9 @@
+; lexdump-a64.fi – AArch64 Linux wrapper for M1 step 2 lexer verification.
+include "../lib/lira-a64.fi"
+include "../lib/std.fi"
+include "../lib/elf.fi"
+include "../lib/linux.fi"
+include "lexdump.fi"
+image_end:
+org image_end + 8192
+bss_end:

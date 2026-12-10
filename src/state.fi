@@ -1,4 +1,4 @@
-; state.fi – Engine state layout inside `ctx` for self-hosted Fiat (SPEC §§7–9).
+; state.fi – Engine state layout and core struct definitions for self-hosted Fiat (SPEC §§1–9).
 ;
 ; Layer: portable Lira constants (included by all `src/*.fi` modules).
 ;
@@ -6,13 +6,10 @@
 ;   [0x000..0x07F]  fiat_dev table (16 * 8-byte C-ABI function pointers)
 ;   [0x080..0x0FF]  reserved / small scratch
 ;   [0x100..0x107]  CTX_SP (Linux initial stack pointer, owned by `linux.fi`)
-;   [0x200..0x21F]  CTX_ARENA_P  – permanent arena (4 qwords: p, left, base, cap)
-;   [0x220..0x23F]  CTX_ARENA_S  – per-cell scratch arena (4 qwords: p, left, base, cap)
-;   [0x240..0x257]  CTX_OUT      – output byte buffer (3 qwords: data, len, cap)
-;   [0x258..0x26F]  CTX_ERRS     – diagnostics buffer (3 qwords: data, len, cap)
+;   [0x200..0x2FF]  arenas, buffers, symbol/ghost tables, keyword cache
 ;
-; All fields are 8-byte aligned so portable Lira loads/stores are naturally aligned
-; on both x86-64 and AArch64.
+; All struct fields are 8-byte aligned so portable Lira loads/stores are naturally
+; aligned on both x86-64 and AArch64.
 
 ; ---- Arena struct (32 bytes) ----
 let ARENA_P    = 0                          ; current allocation cursor
@@ -27,8 +24,69 @@ let BUF_LEN    = 8                          ; current byte length
 let BUF_CAP    = 16                         ; allocated capacity in bytes
 let BUF_SIZE   = 24
 
+; ---- Token kinds and Token struct (24 bytes) ----
+let TOK_NUM_K  = 0                          ; integer literal (TOK_V = i64)
+let TOK_STR_K  = 1                          ; byte string (TOK_V = char*, TOK_N = len)
+let TOK_ID_K   = 2                          ; identifier (TOK_V = Sym*)
+let TOK_OP_K   = 3                          ; operator (TOK_V = Sym*)
+let TOK_POS_K  = 4                          ; captured $ position (TOK_V = i64)
+let TOK_GRP_K  = 5                          ; grouped multi-token capture (TOK_V = Tok*, TOK_N = count)
+
+let TOK_K      = 0                          ; token kind (0..5)
+let TOK_V      = 8                          ; payload (i64 / Sym* / char* / Tok*)
+let TOK_N      = 16                         ; length for STR or token count for GRP
+let TOK_SIZE   = 24
+
+; ---- Value states and Val struct (40 bytes) ----
+let VAL_UNK    = 0                          ; unknown value
+let VAL_INT    = 1                          ; 64-bit integer with k-kind (0 number, 1 position)
+let VAL_BYTES  = 2                          ; byte string (VAL_B = char*, VAL_V = len)
+
+let VAL_ST     = 0                          ; state (0=UNK, 1=INT, 2=BYTES)
+let VAL_K      = 8                          ; k-arithmetic kind (0 or 1)
+let VAL_V      = 16                         ; integer value or byte length
+let VAL_B      = 24                         ; byte pointer for VAL_BYTES
+let VAL_CLS    = 32                         ; optional class Sym* (0 = none)
+let VAL_SIZE   = 40
+
+; ---- Symbol struct (288 bytes, multiple of 16) ----
+let SYM_NAME   = 0                          ; NUL-terminated char*
+let SYM_LEN    = 8                          ; byte length
+let SYM_HASH   = 16                         ; 64-bit FNV-1a hash
+let SYM_NEXT   = 24                         ; hash bucket next Sym*
+let SYM_VAL    = 32                         ; current round Val (40 bytes: 32..71)
+let SYM_OLD    = 72                         ; previous round Val (40 bytes: 72..111)
+let SYM_ROUND  = 112                        ; round when SYM_VAL was decreed
+let SYM_RULES  = 120                        ; Rule* head list for this round
+let SYM_OVER   = 128                        ; Rule* overlay list
+let SYM_RROUND = 136                        ; round when SYM_RULES was set
+let SYM_GHOST  = 144                        ; 1 if ever named after `ghost`
+let SYM_GVAL   = 152                        ; ghost register Val (40 bytes: 152..191)
+let SYM_GLAST  = 192                        ; previous round end ghost Val (40 bytes: 192..231)
+let SYM_GROUND = 232                        ; round when SYM_GVAL was written
+let SYM_GFLOW  = 240                        ; flow epoch when SYM_GVAL was written
+let SYM_FLOOR  = 248                        ; ratchet floor (when symbol names an invocation path)
+let SYM_FILE   = 256                        ; cached file("path") data pointer
+let SYM_FILEN  = 264                        ; cached file("path") byte length
+let SYM_LOADED = 272                        ; 1 if file() already attempted
+let SYM_SIZE   = 288
+
+let SYMTAB_N    = 16384                     ; 2^14 buckets (128 KiB)
+let SYMTAB_MASK = 16383
+
+; ---- Source Line struct (32 bytes) ----
+let LINE_TOKS  = 0                          ; Tok* array
+let LINE_N     = 8                          ; token count
+let LINE_FILE  = 16                         ; interned file path char*
+let LINE_NUM   = 24                         ; 1-based line number
+let LINE_SIZE  = 32
+
 ; ---- Offsets inside `ctx` ----
-let CTX_ARENA_P = 0x200
-let CTX_ARENA_S = 0x220
-let CTX_OUT     = 0x240
-let CTX_ERRS    = 0x258
+let CTX_ARENA_P  = 0x200                    ; Arena (32 bytes)
+let CTX_ARENA_S  = 0x220                    ; Arena (32 bytes)
+let CTX_OUT      = 0x240                    ; Buf   (24 bytes)
+let CTX_ERRS     = 0x258                    ; Buf   (24 bytes)
+let CTX_LINES    = 0x270                    ; Buf   (24 bytes, array of Line structs)
+let CTX_SYMTAB   = 0x288                    ; Sym** (pointer to SYMTAB_N bucket array)
+let CTX_KW_INC   = 0x290                    ; cached Sym* for "include"
+let CTX_KW_AT    = 0x298                    ; cached Sym* for "@"
