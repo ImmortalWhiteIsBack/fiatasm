@@ -1,6 +1,6 @@
 # Working rules
 
-Read this file, [`STATUS.md`](STATUS.md), [`DECISIONS.md`](DECISIONS.md) and [`docs/LESSONS.md`](docs/LESSONS.md) before starting work.
+Read this file, [`STATUS.md`](STATUS.md), [`DECISIONS.md`](DECISIONS.md), [`docs/LESSONS.md`](docs/LESSONS.md) and [`docs/TYPES.md`](docs/TYPES.md) before starting work.
 
 ## Core rules
 
@@ -20,6 +20,7 @@ Read this file, [`STATUS.md`](STATUS.md), [`DECISIONS.md`](DECISIONS.md) and [`d
 14. A ghost is a claim about the machine or the program. If a rule cannot vouch for it, it must forget it.
 15. Prose style: terse. En dashes with spaces, no em dashes.
 16. **Document `.fi` files.** Every `.fi` file opens with a header comment explaining its purpose, layer, invariants and register/ABI contracts. Non-obvious rules carry `@says`, native encodings carry `@from`, and Lira functions document their inputs, outputs and preserved/clobbered `s`-registers.
+17. **Prefer high-level assembly (`lib/types.fi`).** Use `struct`, `enum`, `bitfield`/`pack.*`, `init`, flow-sensitive TAL (`as`/`get`/`set`/`lea.f`/`idx.ptr`), `sig`/`fn`/`call.t`, `trait`/`impl`/`vcall`, and `:op` combinators instead of hand-computed byte offsets, raw header `emit`s, or unchecked bit-shifting. See [`docs/TYPES.md`](docs/TYPES.md). Keep refactors of existing code byte-identical.
 
 ## Fast two-loop testing
 
