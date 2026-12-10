@@ -122,6 +122,34 @@ settle:
     get r0, r5, Node.line
     st [ctx + CTX_AT_LINE], r0
 
+    ; Emit TRACE_ENTER (kind=0, cell) if DEV_TRACE is populated
+    ld r0, [ctx + 8*DEV_TRACE]
+    jeq r0, 0, .no_tr_ce
+    push r5
+    set r0, TRACE_ENTER
+    st [ctx + CTX_TRACE_EX + 0], r0
+    set r0, 0                               ; kind = 0 (cell)
+    st [ctx + CTX_TRACE_EX + 8], r0
+    ld r0, [ctx + CTX_POS]
+    st [ctx + CTX_TRACE_EX + 16], r0        ; at
+    ld r0, [ctx + CTX_OUT + BUF_LEN]
+    st [ctx + CTX_TRACE_EX + 24], r0        ; out_off
+    ld r0, [r5 + NODE_FILE]
+    st [ctx + CTX_TRACE_EX + 32], r0        ; file
+    ld r0, [r5 + NODE_LINE]
+    st [ctx + CTX_TRACE_EX + 40], r0        ; line
+    st [ctx + CTX_TRACE_EX + 48], s4        ; cell_idx
+    set r0, 0
+    st [ctx + CTX_TRACE_EX + 56], r0
+    st [ctx + CTX_TRACE_EX + 64], r0
+    st [ctx + CTX_TRACE_EX + 72], r0
+    mov r0, ctx
+    add r0, CTX_TRACE_EX
+    set r1, 80
+    dev DEV_TRACE
+    pop r5
+.no_tr_ce:
+
     ; Try top-level shape window
     push r5
     mov r0, ctx
@@ -164,6 +192,19 @@ settle:
     add s4, 1
 
 .cell_org:
+    ld r0, [ctx + 8*DEV_TRACE]
+    jeq r0, 0, .no_tr_cl
+    set r0, TRACE_LEAVE
+    st [ctx + CTX_TRACE_EX + 0], r0
+    ld r0, [ctx + CTX_OUT + BUF_LEN]
+    st [ctx + CTX_TRACE_EX + 8], r0         ; out_off
+    set r0, 0                               ; kind = 0 (cell)
+    st [ctx + CTX_TRACE_EX + 16], r0
+    mov r0, ctx
+    add r0, CTX_TRACE_EX
+    set r1, 24
+    dev DEV_TRACE
+.no_tr_cl:
     ld r0, [ctx + CTX_HAS_ORG]
     jeq r0, 0, .cell_loop
     ld r0, [ctx + CTX_ORG]
@@ -191,6 +232,24 @@ settle:
     set r1, Rule.older, r0
     set r2, Sym.rules, r1
     set r2, Sym.rround, r3
+    ld r0, [ctx + 8*DEV_TRACE]
+    jeq r0, 0, .rr_done
+    set r0, TRACE_RULE
+    st [ctx + CTX_TRACE_EX + 0], r0
+    st [ctx + CTX_TRACE_EX + 8], r1         ; rule_ptr
+    get r0, r2, Sym.name
+    st [ctx + CTX_TRACE_EX + 16], r0        ; head_ptr
+    get r0, r1, Rule.file
+    st [ctx + CTX_TRACE_EX + 24], r0        ; file_ptr
+    get r0, r1, Rule.line
+    st [ctx + CTX_TRACE_EX + 32], r0        ; line
+    set r0, 0
+    st [ctx + CTX_TRACE_EX + 40], r0        ; is_over = 0
+    mov r0, ctx
+    add r0, CTX_TRACE_EX
+    set r1, 48
+    dev DEV_TRACE
+.rr_done:
     add s4, 1
     jmp .cell_loop
 

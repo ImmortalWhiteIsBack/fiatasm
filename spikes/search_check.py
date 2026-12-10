@@ -8,6 +8,7 @@ import os, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIAT0 = os.path.join(ROOT, 'build', 'fiat0')
+FIAT = os.path.join(ROOT, 'build', 'fiat')
 FIAT_X64 = os.path.join(ROOT, 'build', 'fiat-x64')
 FIAT_A64 = os.path.join(ROOT, 'build', 'fiat-a64')
 QA = shutil.which('qemu-aarch64-static') or shutil.which('qemu-aarch64') or 'qemu-aarch64-static'
@@ -46,7 +47,7 @@ end
         '--candidates', cands,
         '--out', out_ov,
         '--bench', 'test "$({bin})" = "fiat lux"',
-        '--fiat', FIAT0,
+        '--fiat', FIAT,
     ])
     assert 'found 1 improvement' in out_log, f'expected 1 improvement, got: {out_log}'
     ov_text = open(out_ov).read()
@@ -85,7 +86,7 @@ end
         '--candidates', bad_cands,
         '--out', no_ov,
         '--bench', 'test "$({bin})" = "fiat lux"',
-        '--fiat', FIAT0,
+        '--fiat', FIAT,
     ])
     assert 'no improvement' in out_none, f'expected no improvement, got: {out_none}'
     assert not os.path.exists(no_ov), 'overlay should not be written when no improvement exists'

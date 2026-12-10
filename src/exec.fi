@@ -447,8 +447,35 @@ apply_rule:
     push r3
     push r4
     push r6
-    ; If idx < fl->floor: ratcheted past
+    ; If idx < fl->floor: ratcheted past (also allow host TRACE_FLOOR_Q override for --probe)
     ld r0, [r1 + SYM_FLOOR]
+    ld r4, [ctx + 8*DEV_TRACE]
+    jeq r4, 0, .chk_fl
+    push r0
+    push r1
+    push r2
+    push r3
+    push r5
+    push r6
+    set r0, TRACE_FLOOR_Q
+    st [ctx + CTX_TRACE_EX + 0], r0
+    st [ctx + CTX_TRACE_EX + 8], s4         ; dyn path `me`
+    mov r0, ctx
+    add r0, CTX_TRACE_EX
+    set r1, 16
+    dev DEV_TRACE
+    pop r6
+    pop r5
+    pop r3
+    pop r2
+    pop r1
+    pop r4                                  ; saved fl->floor
+    jeq r0, 0, .use_saved_fl
+    sub r0, 1                               ; host returned floor + 1
+    jge r0, r4, .chk_fl
+.use_saved_fl:
+    mov r0, r4
+.chk_fl:
     jlt r3, r0, .arm_next
 
     ; Arm* m = &r->arms[i]
@@ -528,6 +555,7 @@ apply_rule:
     push r4                                 ; [..., here, Arm* m]
     push r5                                 ; [..., here, m, depth]
     push r6                                 ; [..., here, m, depth, caps]
+    push r3                                 ; [..., here, m, depth, caps, idx]
     mov r0, s4                              ; me
     mov r1, r3                              ; idx
     call path_sub                           ; r0 = sub(me, idx)
@@ -535,6 +563,34 @@ apply_rule:
     set r1, 0
     st [ctx + CTX_COUNT], r1
     st [ctx + CTX_UNDER], s3
+    pop r3                                  ; idx
+    ; Emit TRACE_ENTER (kind=1, rule) if DEV_TRACE is populated
+    ld r1, [ctx + 8*DEV_TRACE]
+    jeq r1, 0, .no_tr_re
+    push r0                                 ; save dyn path
+    set r1, TRACE_ENTER
+    st [ctx + CTX_TRACE_EX + 0], r1
+    set r1, 1                               ; kind = 1 (rule)
+    st [ctx + CTX_TRACE_EX + 8], r1
+    ld r1, [ctx + CTX_POS]
+    st [ctx + CTX_TRACE_EX + 16], r1        ; at
+    ld r1, [ctx + CTX_OUT + BUF_LEN]
+    st [ctx + CTX_TRACE_EX + 24], r1        ; out_off
+    ld r1, [s3 + RULE_FILE]
+    st [ctx + CTX_TRACE_EX + 32], r1        ; file
+    ld r1, [s3 + RULE_LINE]
+    st [ctx + CTX_TRACE_EX + 40], r1        ; line
+    st [ctx + CTX_TRACE_EX + 48], s3        ; rule_ptr
+    st [ctx + CTX_TRACE_EX + 56], r3        ; arm_idx (1-based)
+    ld r1, [s3 + RULE_NA]
+    st [ctx + CTX_TRACE_EX + 64], r1        ; n_arms
+    st [ctx + CTX_TRACE_EX + 72], s4        ; dyn path `me`
+    mov r0, ctx
+    add r0, CTX_TRACE_EX
+    set r1, 80
+    dev DEV_TRACE
+    pop r0                                  ; restore dyn path
+.no_tr_re:
     mov r3, r0                              ; path = dyn
     pop r1                                  ; caps
     pop r4                                  ; depth
@@ -543,6 +599,19 @@ apply_rule:
     add r0, ARM_BODY                        ; &m->body
     pop r2                                  ; here
     call exec_seq
+    ld r0, [ctx + 8*DEV_TRACE]
+    jeq r0, 0, .no_tr_rl
+    set r0, TRACE_LEAVE
+    st [ctx + CTX_TRACE_EX + 0], r0
+    ld r0, [ctx + CTX_OUT + BUF_LEN]
+    st [ctx + CTX_TRACE_EX + 8], r0         ; out_off
+    set r0, 1                               ; kind = 1 (rule)
+    st [ctx + CTX_TRACE_EX + 16], r0
+    mov r0, ctx
+    add r0, CTX_TRACE_EX
+    set r1, 24
+    dev DEV_TRACE
+.no_tr_rl:
     pop r0
     st [ctx + CTX_UNDER], r0
     pop r0

@@ -62,7 +62,7 @@ def run(arch):
         inp, outp, nmp = os.path.join(td,'m.fi'), os.path.join(td,'out'), os.path.join(td,'names')
         while True:
             open(inp,'w').write(asm(idx))
-            p=subprocess.run(['build/fiat0','--stats','--names',nmp,inp,outp],capture_output=True,text=True)
+            p=subprocess.run(['build/fiat','--stats','--names',nmp,inp,outp],capture_output=True,text=True)
             if p.returncode==0:
                 code=open(outp,'rb').read(); stats=p.stdout.strip()
                 for line in open(nmp):

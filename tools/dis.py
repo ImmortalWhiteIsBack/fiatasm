@@ -9,7 +9,7 @@ import sys, os, re, subprocess
 
 def find_fiat0():
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-    return os.path.join(root, 'build', 'fiat0')
+    return os.path.join(root, 'build', 'fiat')
 
 class Dis:
     def __init__(s, lib):

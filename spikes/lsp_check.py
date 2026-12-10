@@ -36,7 +36,7 @@ def recv_lsp(p):
     return json.loads(p.stdout.read(n).decode('utf-8'))
 
 def check_lsp():
-    p = subprocess.Popen([sys.executable, LSP, FIAT0], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    p = subprocess.Popen([sys.executable, LSP, os.path.join(ROOT, 'build', 'fiat-session')], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
         send_lsp(p, {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'capabilities': {}}})
         r1 = recv_lsp(p)

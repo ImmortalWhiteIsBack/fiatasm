@@ -1,6 +1,6 @@
 """S6: tracing, annotations and provenance change no byte; tuning changes bytes, not behaviour."""
 import subprocess, sys, json, hashlib
-F = ['build/fiat0']; bad = 0
+F = ['build/fiat']; bad = 0
 def fiat(*o, src='spikes/lexer-x64.fi', out='build/obs', ok=True):
     p = subprocess.run(F + [*o, src, out], capture_output=True, text=True)
     if ok and p.returncode: print(p.stderr); sys.exit(1)

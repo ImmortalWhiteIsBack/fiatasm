@@ -13,7 +13,7 @@ Usage:
 import argparse, json, os, re, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_FIAT = os.path.join(ROOT, 'build', 'fiat0')
+DEFAULT_FIAT = os.path.join(ROOT, 'build', 'fiat')
 
 def split_candidates(text):
     """Split a candidate .fi file into individual (head, block_text) rules."""

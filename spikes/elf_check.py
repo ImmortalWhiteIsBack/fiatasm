@@ -10,7 +10,7 @@
 import hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FIAT0 = os.path.join(ROOT, 'build', 'fiat0')
+FIAT0 = os.path.join(ROOT, 'build', 'fiat')
 FIAT_SELF = os.path.join(ROOT, 'build', 'fiat-x64')
 QA = shutil.which('qemu-aarch64-static') or shutil.which('qemu-aarch64') or 'qemu-aarch64-static'
 

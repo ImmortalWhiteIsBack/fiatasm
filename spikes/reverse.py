@@ -3,7 +3,7 @@ import sys, time, subprocess; sys.path.insert(0, 'tools'); import dis
 bad = 0
 for a in ('x64', 'a64'):
     outp, nmp = f'build/rev-{a}', f'build/rev-{a}.names'
-    subprocess.run(['build/fiat0', '--names', nmp, f'spikes/lexer-{a}.fi', outp], check=True)
+    subprocess.run(['build/fiat', '--names', nmp, f'spikes/lexer-{a}.fi', outp], check=True)
     img = open(outp, 'rb').read()
     names = {l.split()[0]: int(l.split()[1]) for l in open(nmp)}
     lo, hi = names['start'], names['classes']; B = 0x400000

@@ -14,6 +14,7 @@ MAC = build/fiat-macos-arm64
 fiat0: build/fiat0
 build/fiat0: seed/fiat0.c
 	@mkdir -p build
+	test `wc -l < seed/fiat0.c` -le 700
 	$(CC) -std=c99 -O2 -Wall -Wextra -o $@ $<
 build/fiat0-san: seed/fiat0.c
 	@mkdir -p build
@@ -135,16 +136,20 @@ wasm: build/fiat0
 	node -e 'const m=require("fs").readFileSync("build/sum.wasm");WebAssembly.instantiate(m).then(x=>process.exit(x.instance.exports.sum(100)==5050?0:1))'
 twins: build/fiat0-san $(HOST_FIAT)
 	ASAN_OPTIONS=detect_leaks=0 python3 spikes/twins.py build/fiat0-san 600 1 $(HOST_FIAT)
-settle semantics translate reverse: build/fiat0
+settle: build/fiat-session
+	python3 spikes/settle.py
+semantics reverse: build/fiat
 	python3 spikes/$@.py
-observe: build/fiat0 build/fiat-x64
-	python3 spikes/$@.py
+translate: build/fiat0
+	python3 spikes/translate.py
+observe: build/fiat build/fiat-x64
+	python3 spikes/observe.py
 lint:
 	python3 tools/lint.py
 	python3 tools/isa_coverage.py --check
-isa: build/fiat0
+isa: build/fiat0 build/fiat
 	python3 spikes/isa_diff.py
-elfcheck: build/fiat0 build/fiat-x64
+elfcheck: build/fiat build/fiat-x64 build/fiat-a64
 	python3 spikes/elf_check.py
 build/libfiat-x64.bin: src/libfiat-x64.fi src/*.fi lib/*.fi build/fiat0
 	$(F) $< $@
@@ -157,17 +162,22 @@ build/libfiat_blob_a64.h: build/libfiat-a64.bin
 build/libfiat.a: src/libfiat.c include/fiat.h build/libfiat_blob_x64.h
 	$(CC) -std=c99 -O2 -Wall -Wextra -Ibuild -DFIAT_BLOB_HEADER=\"libfiat_blob_x64.h\" -c src/libfiat.c -o build/libfiat-x64.o
 	ar rcs $@ build/libfiat-x64.o
+build/fiat: src/fiat_cli.c include/fiat.h build/libfiat.a
+	$(CC) -std=c99 -O2 -Wall -Wextra src/fiat_cli.c build/libfiat.a -o $@
+build/fiat-session: tools/fiat_session.c
+	@mkdir -p build
+	$(CC) -std=c99 -O2 -Wall -Wextra -o $@ $<
 libfiat: build/libfiat.a build/fiat-x64 build/libfiat_blob_a64.h
 	$(CC) -std=c99 -O2 -Wall -Wextra spikes/libfiat_test.c build/libfiat.a -o build/libfiat_test-x64
 	build/libfiat_test-x64 10000 build/fiat-x64
 	aarch64-linux-gnu-gcc -std=c99 -O2 -Wall -Wextra -Ibuild -DFIAT_BLOB_HEADER=\"libfiat_blob_a64.h\" -c src/libfiat.c -o build/libfiat-a64.o
 	aarch64-linux-gnu-gcc -std=c99 -O2 -Wall -Wextra -static spikes/libfiat_test.c build/libfiat-a64.o -o build/libfiat_test-a64
 	$(QA) build/libfiat_test-a64 200 build/fiat-x64
-search: build/fiat0 build/fiat-x64 build/fiat-a64
+search: build/fiat build/fiat0 build/fiat-x64 build/fiat-a64
 	python3 spikes/search_check.py
-withcheck: build/fiat0 build/fiat-x64 build/fiat-a64 build/fiat-rv64
+withcheck: build/fiat build/fiat-session build/fiat0 build/fiat-x64 build/fiat-a64 build/fiat-rv64
 	python3 spikes/with_check.py
-m7: build/fiat0
+m7: build/fiat build/fiat-session
 	python3 spikes/m7_check.py
 build/fiatd: src/fiatd.c include/fiat.h build/libfiat.a
 	$(CC) -std=c99 -O2 -Wall -Wextra -pthread src/fiatd.c build/libfiat.a -o $@
@@ -186,9 +196,9 @@ wave4: build/fiat.wasm build/fiat-x64
 	cmp build/fiat-x64 build/fiat-x64-from-wasm
 	node tools/fiat-wasm.js build/fiat.wasm src/fiat-wasm.fi build/fiat-wasm-from-wasm
 	cmp build/fiat.wasm build/fiat-wasm-from-wasm
-wave6: build/fiat0
+wave6: build/fiat build/fiat-session
 	python3 spikes/lsp_check.py
-wave7: build/fiat0
+wave7: build/fiat
 	python3 spikes/prove_check.py
 types: build/fiat0 build/fiat-x64
 	python3 spikes/types_check.py

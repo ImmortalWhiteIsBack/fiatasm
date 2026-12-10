@@ -137,14 +137,14 @@ op 9
     # 7. --coverage and --provenance include source `with` overlays.
     prov_path = os.path.join(tmp, 'prov.json')
     out7 = os.path.join(tmp, 'out7.bin')
-    cov_out = run_ok([FIAT0, '--coverage', '--provenance', prov_path, src1, out7])
+    cov_out = run_ok([os.path.join(ROOT, 'build', 'fiat'), '--coverage', '--provenance', prov_path, src1, out7])
     assert 'applied 1' in cov_out, f'expected coverage hit, got:\n{cov_out}'
     prov = json.load(open(prov_path))
     assert any('ov1.fi' in p for p in prov.get('overlays', [])), f'ov1.fi missing from provenance overlays: {prov.get("overlays")}'
     assert any('ov1.fi' in p for p in prov.get('inputs', {})), f'ov1.fi missing from provenance inputs: {prov.get("inputs")}'
 
     # 8. --session mode handles adding, editing, and removing `with` overlays cleanly.
-    p = subprocess.Popen([FIAT0, '--session'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    p = subprocess.Popen([os.path.join(ROOT, 'build', 'fiat-session'), '--session'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     def session_put(path, text):
         b = text.encode()
         p.stdin.write(f'PUT {path} {len(b)}\n'.encode() + b)

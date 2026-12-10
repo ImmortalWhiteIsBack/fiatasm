@@ -9,12 +9,13 @@
 import os, random, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FIAT0 = os.path.join(ROOT, 'build', 'fiat0')
+FIAT = os.path.join(ROOT, 'build', 'fiat')
+FIAT_SESSION = os.path.join(ROOT, 'build', 'fiat-session')
 TRACE_TOOL = os.path.join(ROOT, 'tools', 'trace.py')
 
 class Session:
     def __init__(self):
-        self.p = subprocess.Popen([FIAT0, '--session'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.p = subprocess.Popen([FIAT_SESSION, '--session'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     def put(self, path, text):
         b = text.encode()
         self.p.stdin.write(f'PUT {path} {len(b)}\n'.encode() + b)
@@ -143,13 +144,13 @@ def check_trace_tool():
         tr = os.path.join(tmp, 'lux.trace')
         out_bin = os.path.join(tmp, 'lux')
         src = os.path.join(ROOT, 'spikes', 'lux-x64.fi')
-        subprocess.run([FIAT0, '--trace', tr, src, out_bin], check=True)
+        subprocess.run([FIAT, '--trace', tr, src, out_bin], check=True)
         t_out = subprocess.check_output([sys.executable, TRACE_TOOL, 'tree', tr, '--rule', 'mov'], text=True)
         assert 'mov@' in t_out, f'tree filter missing mov@:\n{t_out}'
         h_out = subprocess.check_output([sys.executable, TRACE_TOOL, 'hist', tr], text=True)
         assert 'RULE' in h_out and 'mov@' in h_out, f'hist missing mov@:\n{h_out}'
         w_bin = os.path.join(tmp, 'watch_out')
-        w_out = subprocess.check_output([sys.executable, TRACE_TOOL, 'watch', src, w_bin, '--once', '--fiat', FIAT0], text=True)
+        w_out = subprocess.check_output([sys.executable, TRACE_TOOL, 'watch', src, w_bin, '--once', '--fiat', FIAT_SESSION], text=True)
         assert w_out.startswith('ok  ') and os.path.getsize(w_bin) == os.path.getsize(out_bin)
         print('ok  m7 tools/trace.py: tree (filtered), hist, and watch --once verified')
 

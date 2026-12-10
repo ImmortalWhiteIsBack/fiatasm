@@ -789,8 +789,13 @@ parse_blocks:
     st [r0 + NODE_PTR], r5
     ld r1, [s3 + LINE_FILE]
     st [r0 + NODE_FILE], r1
+    st [r5 + RULE_FILE], r1
     ld r1, [s3 + LINE_NUM]
     st [r0 + NODE_LINE], r1
+    st [r5 + RULE_LINE], r1
+    ld r1, [r5 + RULE_PAT]
+    ld r1, [r1 + PAT_TOK + TOK_V]
+    st [r5 + RULE_HEAD], r1
     mov r1, r0
     mov r0, s0
     call node_add

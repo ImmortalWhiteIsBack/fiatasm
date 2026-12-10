@@ -26,12 +26,13 @@ Single source of truth for what is true of the codebase right now. Update this f
 
 ## Implementations
 
-- **`src/fiat-{x64,a64,rv64}.fi`** (self-hosted core, portable Lira): implements `SPEC.md` §§1–6, §10.2 (`use "path" as P` / `bytes(P)`), `--with` and source-level `with "path"`, and `DEV_TRACE` (slot 8). 99/99 conformance tests pass on x86-64, AArch64, and RISC-V 64; self-hosts `A = B = C` (<= 32 KiB on x64); all 9 cross-build routes `{x64, a64, rv64} × {x64, a64, rv64}` byte-identical.
+- **`src/fiat-{x64,a64,rv64}.fi`** (self-hosted core, portable Lira): implements `SPEC.md` §§1–6, §10.2 (`use "path" as P` / `bytes(P)`), `--with` and source-level `with "path"`, and full `DEV_TRACE` (slot 8: rounds, relocs, names, cell/rule enter/leave, rules, `@` annotations, probe floor overrides). 99/99 conformance tests pass on x86-64, AArch64, and RISC-V 64; self-hosts `A = B = C` (<= 32 KiB on x64); all 9 cross-build routes `{x64, a64, rv64} × {x64, a64, rv64}` byte-identical.
 - **`src/fiat-macos-arm64.fi`** (same core, Apple silicon): native conformance tests pass and signed stages `A = B = C`. Linux ELF output from macOS matches the C bootstrap. Unsigned Mach-O matches across Linux x64, AArch64 and RISC-V 64 cross-builds. `make check` selects the native gate on Apple silicon.
-- **`build/libfiat.a` (`src/libfiat.c` + `src/libfiat-{x64,a64}.fi`)** (embeddable C library): implements `include/fiat.h` (`SPEC.md` §§8–9) over the position-independent Lira blob with zero syscalls, virtual overlays, `DEV_DIR`, `DEV_TRACE`, `longjmp` error recovery, and per-build memory reclamation.
+- **`build/fiat` (`src/fiat_cli.c` + `build/libfiat.a`)** (self-hosted observability CLI): runs the self-hosted Lira engine over `libfiat.a` + `DEV_TRACE`, providing `--with`, `--trace`, `--why`, `--listing`, `--provenance`, `--provenance-note`, `--dwarf`, `--coverage`, `--stats`, `--names`, and `--probe` (`observe`, `reverse`, `elfcheck`, `semantics`, `search`, `dis`, `wave7`).
+- **`build/libfiat.a` (`src/libfiat.c` + `src/libfiat-{x64,a64}.fi`)** (embeddable C library): implements `include/fiat.h` (`SPEC.md` §§8–9) over the position-independent Lira blob with zero syscalls, virtual overlays, `DEV_DIR`, `DEV_TRACE`, `longjmp` error recovery, slab reuse, and per-build memory reclamation.
 - **`build/fiatd` & `build/fiat-client` (`src/fiatd.c`, `src/fiatc.c`)**: multi-threaded Unix-socket resident daemon (`SPEC.md` §10.4) with comment-insensitive early cutoff (including transitive `include` and `with` targets), per-client isolation, and transparent in-process fallback.
-- **`seed/fiat0.c`** (stage 0 bootstrap & reference CLI, C99): implements `SPEC.md` §§1–6, 10.1 (`--session` memo + LRU eviction), 10.2 (`use`/`bytes`), 11–13 (`--trace`, `--why`, `--listing`, `--provenance`, `--provenance-note`, `--dwarf`, `--coverage`, `--stats`, `--with` / `with "path"`, `--names`, `--probe`). 99/99 conformance tests pass; ASan/UBSan + `spikes/twins.py` (vs `build/fiat-x64`) clean.
-- `seed/lab.py` has been retired; `seed/fiat0.c` and `src/fiat-*.fi` are the two independent implementations.
+- **`seed/fiat0.c`** (stage 0 pure bootstrap, C99, <= 700 lines enforced in `Makefile`): minimal C99 implementation of `SPEC.md` §§1–6, §10.2 (`use`/`bytes`), and `--with` / `with "path"`. 99/99 conformance tests pass; ASan/UBSan + `spikes/twins.py` (vs `build/fiat-x64`) clean; reproduces `A == B == C` byte-for-byte.
+- **`tools/fiat_session.c` (`build/fiat-session`)**: standalone SPEC §10.1 resident `--session` engine (cell memo + LRU eviction) for `spikes/settle.py`, `spikes/m7_check.py`, `tools/fiat_lsp.py`, and `tools/trace.py watch` until cell memo is ported into self-hosted Lira (`#38`).
 
 ## Libraries
 
@@ -39,6 +40,7 @@ Single source of truth for what is true of the codebase right now. Update this f
 - `lib/a64.fi`: 64/32-bit GPRs + `d0`–`d31` / `f0`–`f31` FP regs, `ldp`/`stp`, pre/post-index and sign-extending loads, `adrp`/`add.lo12`, logical bitmask immediates, `csel`/`cset`, bitfield (`ubfx`/`sbfx`/`bfi`), LSE atomics (`ldaddal`/`swpal`/`casal`, `dmb.ish`), scalar FP. Every rule carries `@from` (`tools/lint.py`).
 - `lib/rv64.fi`: RV64IM native instruction encodings (`x0`–`x31`, scattered J/B immediates, ratcheted ±4 KiB / ±1 MiB branches, exact 64-bit `li`). Every rule carries `@from` (`tools/lint.py`).
 - `lib/lira-x64.fi`, `lib/lira-a64.fi`, `lib/lira-rv64.fi`: Lira lowering + Linux syscalls (`read`, `write`, `open` mode 0755, `close`, `exit`, `mmap`), verified by 6,696 emulated cases per CPU (`spikes/semantics.py`).
+- `lib/lira-wasm.fi`: WebAssembly 2.0 host lowering via 35-opcode `br_table` dispatch loop (`src/fiat-wasm.fi` self-hosts and matches native M2 byte-for-byte in Node.js).
 - `lib/dev.fi`, `lib/linux.fi`, `lib/std.fi`: Linux startup and device slots 0–8.
 - `lib/macos.fi`, `lib/macho.fi`: Apple arm64 startup and device slots 0–6 via libSystem, in a PIE Mach-O with RX/RW/R segments. Make ad hoc signs Mach-O executables on macOS. The Linux cross-build artifact is unsigned.
 - `lib/elf.fi`, `lib/elf-seg.fi`, `lib/elf-obj.fi`: minimal single-segment static ELF64 (`lib/elf.fi`, used by the <= 32 KB self-hosted binary), multi-segment W^X static ELF64 with R/RX/RW `PT_LOAD` + real `.bss` + section headers (`lib/elf-seg.fi`), and relocatable `ET_REL` `.o` objects using ghost memory tables (`lib/elf-obj.fi`).
@@ -50,5 +52,5 @@ Single source of truth for what is true of the codebase right now. Update this f
 ## Known limitations & deferred follow-ups
 
 - Bare-metal AArch64 Linux verification (`#1`) is still pending.
-- Moving full observability & incremental memo into self-hosted Fiat (`src/`) and shrinking `seed/fiat0.c` back to a ~600-line pure bootstrap is tracked in `#22`.
+- Porting SPEC §10.1 incremental cell memo (`--session`) from `tools/fiat_session.c` into self-hosted Lira (`src/memo.fi`) is tracked in `#38`.
 - Optional compile-time effect / capability bitmasks on `sig`/`fn` in `lib/types.fi` are tracked in `#25`.

@@ -212,14 +212,17 @@ let ARM_GN     = fld_off[Arm.gn]
 let ARM_BODY   = fld_off[Arm.body]
 let ARM_SIZE   = ty_size[Arm]
 
-; ---- Rule struct (48 bytes) ----
+; ---- Rule struct (72 bytes) ----
 struct Rule
     field Rule.pat   :: *Pat                    ; Pat* array
-    field Rule.np    :: t.i64                     ; pattern element count
+    field Rule.np    :: t.i64                   ; pattern element count
     field Rule.arms  :: *Arm                    ; Arm* array
-    field Rule.na    :: t.i64                     ; arm count
-    field Rule.older :: t.ptr                     ; next older Rule* under same head
-    field Rule.over  :: t.i64                     ; 1 if from --with overlay
+    field Rule.na    :: t.i64                   ; arm count
+    field Rule.older :: t.ptr                   ; next older Rule* under same head
+    field Rule.over  :: t.i64                   ; 1 if from --with overlay
+    field Rule.file  :: t.ptr                   ; source file char*
+    field Rule.line  :: t.i64                   ; 1-based line number
+    field Rule.head  :: *Sym                    ; Sym* head symbol
 struct.end
 let RULE_PAT   = fld_off[Rule.pat]
 let RULE_NP    = fld_off[Rule.np]
@@ -227,6 +230,9 @@ let RULE_ARMS  = fld_off[Rule.arms]
 let RULE_NA    = fld_off[Rule.na]
 let RULE_OLDER = fld_off[Rule.older]
 let RULE_OVER  = fld_off[Rule.over]
+let RULE_FILE  = fld_off[Rule.file]
+let RULE_LINE  = fld_off[Rule.line]
+let RULE_HEAD  = fld_off[Rule.head]
 let RULE_SIZE  = ty_size[Rule]
 
 ; ---- Shape gap forbid (! ...) struct (32 bytes) ----
@@ -404,8 +410,14 @@ let CTX_LOAD_UNIT  = 0x4F0                  ; optional fn ptr: load_unit(path, p
 let CTX_KW_USE     = 0x4F8                  ; interned "use"
 let CTX_KW_AS      = 0x500                  ; interned "as"
 let CTX_KW_BYTES   = 0x508                  ; interned "bytes"
+let CTX_TRACE_EX   = 0x510                  ; 80-byte scratch for extended DEV_TRACE records
 
-; ---- DEV_TRACE compact binary record tags (SPEC §8, M6) ----
-let TRACE_ROUND    = 1                      ; [tag, round_num, n_cells]            (24 bytes)
-let TRACE_RELOC    = 2                      ; [tag, out_offset, width]             (24 bytes)
-let TRACE_NAME     = 3                      ; [tag, value, k, name_ptr, name_len]  (40 bytes)
+; ---- DEV_TRACE compact binary record tags (SPEC §8, M6, #22) ----
+let TRACE_ROUND    = 1                      ; [tag, round_num, n_cells]                                  (24 bytes)
+let TRACE_RELOC    = 2                      ; [tag, out_offset, width]                                   (24 bytes)
+let TRACE_NAME     = 3                      ; [tag, value, k, name_ptr, name_len]                        (40 bytes)
+let TRACE_ENTER    = 4                      ; [tag, kind, at, out_off, file, line, rule, arm, na, path]  (80 bytes)
+let TRACE_LEAVE    = 5                      ; [tag, out_off, kind]                                       (24 bytes)
+let TRACE_RULE     = 6                      ; [tag, rule_ptr, head_sym, file, line, is_over]             (48 bytes)
+let TRACE_ANNOT    = 7                      ; [tag, file, line, key_sym, val_ptr, val_len]               (48 bytes)
+let TRACE_FLOOR_Q  = 8                      ; [tag, dyn_path_ptr] -> floor+1 or 0                        (16 bytes)

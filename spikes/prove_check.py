@@ -11,7 +11,7 @@ Verifies:
 import os, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FIAT0 = os.path.join(ROOT, 'build', 'fiat0')
+FIAT0 = os.path.join(ROOT, 'build', 'fiat')
 PROVE = os.path.join(ROOT, 'tools', 'prove.py')
 SEARCH = os.path.join(ROOT, 'tools', 'search.py')
 
