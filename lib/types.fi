@@ -8,7 +8,7 @@
 ;
 ; Features:
 ;   1. Basic & compound types:
-;        void, bool, u8, i8, u16, i16, u32, i32, u64, i64, ptr, *T, **T, T[N]
+;        t.void, t.bool, t.u8..t.u64, t.i8..t.i64, t.ptr, *T, **T, T[N]
 ;        Type IDs are 64-bit integers:
 ;          1..65535          base / user types (scalars, structs, enums, bitfields)
 ;          T + 0x10000       *T  (pointer depth 1)
@@ -53,73 +53,73 @@ let TY_PTR_STEP = 0x10000                   ; *T = T + TY_PTR_STEP
 let TY_FN_BASE  = 0x100000                  ; fn-ptr(S) = TY_FN_BASE + S
 
 ; Built-in scalar types (class :type)
-let void : type = 1
-let bool : type = 2
-let u8   : type = 3
-let i8   : type = 4
-let u16  : type = 5
-let i16  : type = 6
-let u32  : type = 7
-let i32  : type = 8
-let u64  : type = 9
-let i64  : type = 10
-let ptr  : type = 11
+let t.void : type = 1
+let t.bool : type = 2
+let t.u8   : type = 3
+let t.i8   : type = 4
+let t.u16  : type = 5
+let t.i16  : type = 6
+let t.u32  : type = 7
+let t.i32  : type = 8
+let t.u64  : type = 9
+let t.i64  : type = 10
+let t.ptr  : type = 11
 
 ; Metadata tables for built-in types
-ghost ty_size[void]   = 0
-ghost ty_align[void]  = 1
-ghost ty_signed[void] = 0
-ghost ty_kind[void]   = TY_VOID
+ghost ty_size[t.void]   = 0
+ghost ty_align[t.void]  = 1
+ghost ty_signed[t.void] = 0
+ghost ty_kind[t.void]   = TY_VOID
 
-ghost ty_size[bool]   = 1
-ghost ty_align[bool]  = 1
-ghost ty_signed[bool] = 0
-ghost ty_kind[bool]   = TY_INT
+ghost ty_size[t.bool]   = 1
+ghost ty_align[t.bool]  = 1
+ghost ty_signed[t.bool] = 0
+ghost ty_kind[t.bool]   = TY_INT
 
-ghost ty_size[u8]     = 1
-ghost ty_align[u8]    = 1
-ghost ty_signed[u8]   = 0
-ghost ty_kind[u8]     = TY_INT
+ghost ty_size[t.u8]     = 1
+ghost ty_align[t.u8]    = 1
+ghost ty_signed[t.u8]   = 0
+ghost ty_kind[t.u8]     = TY_INT
 
-ghost ty_size[i8]     = 1
-ghost ty_align[i8]    = 1
-ghost ty_signed[i8]   = 1
-ghost ty_kind[i8]     = TY_INT
+ghost ty_size[t.i8]     = 1
+ghost ty_align[t.i8]    = 1
+ghost ty_signed[t.i8]   = 1
+ghost ty_kind[t.i8]     = TY_INT
 
-ghost ty_size[u16]    = 2
-ghost ty_align[u16]   = 2
-ghost ty_signed[u16]  = 0
-ghost ty_kind[u16]    = TY_INT
+ghost ty_size[t.u16]    = 2
+ghost ty_align[t.u16]   = 2
+ghost ty_signed[t.u16]  = 0
+ghost ty_kind[t.u16]    = TY_INT
 
-ghost ty_size[i16]    = 2
-ghost ty_align[i16]   = 2
-ghost ty_signed[i16]  = 1
-ghost ty_kind[i16]    = TY_INT
+ghost ty_size[t.i16]    = 2
+ghost ty_align[t.i16]   = 2
+ghost ty_signed[t.i16]  = 1
+ghost ty_kind[t.i16]    = TY_INT
 
-ghost ty_size[u32]    = 4
-ghost ty_align[u32]   = 4
-ghost ty_signed[u32]  = 0
-ghost ty_kind[u32]    = TY_INT
+ghost ty_size[t.u32]    = 4
+ghost ty_align[t.u32]   = 4
+ghost ty_signed[t.u32]  = 0
+ghost ty_kind[t.u32]    = TY_INT
 
-ghost ty_size[i32]    = 4
-ghost ty_align[i32]   = 4
-ghost ty_signed[i32]  = 1
-ghost ty_kind[i32]    = TY_INT
+ghost ty_size[t.i32]    = 4
+ghost ty_align[t.i32]   = 4
+ghost ty_signed[t.i32]  = 1
+ghost ty_kind[t.i32]    = TY_INT
 
-ghost ty_size[u64]    = 8
-ghost ty_align[u64]   = 8
-ghost ty_signed[u64]  = 0
-ghost ty_kind[u64]    = TY_INT
+ghost ty_size[t.u64]    = 8
+ghost ty_align[t.u64]   = 8
+ghost ty_signed[t.u64]  = 0
+ghost ty_kind[t.u64]    = TY_INT
 
-ghost ty_size[i64]    = 8
-ghost ty_align[i64]   = 8
-ghost ty_signed[i64]  = 1
-ghost ty_kind[i64]    = TY_INT
+ghost ty_size[t.i64]    = 8
+ghost ty_align[t.i64]   = 8
+ghost ty_signed[t.i64]  = 1
+ghost ty_kind[t.i64]    = TY_INT
 
-ghost ty_size[ptr]    = 8
-ghost ty_align[ptr]   = 8
-ghost ty_signed[ptr]  = 0
-ghost ty_kind[ptr]    = TY_PTR
+ghost ty_size[t.ptr]    = 8
+ghost ty_align[t.ptr]   = 8
+ghost ty_signed[t.ptr]  = 0
+ghost ty_kind[t.ptr]    = TY_PTR
 
 ; Global ID allocators (ghost memory counters)
 ghost ty_next[0]   = 64
@@ -322,8 +322,8 @@ end
 @says "assert that type `got` is assignable to `want` (exact match, or any pointer -> *void/ptr)"
 rule rt.compat got, want
     let .is_p = (got >= TY_PTR_STEP) & (got < TY_FN_BASE)
-    let .is_p2 = .is_p | (got == ptr)
-    let .wild = (want == (void + TY_PTR_STEP)) | (want == ptr)
+    let .is_p2 = .is_p | (got == t.ptr)
+    let .wild = (want == (t.void + TY_PTR_STEP)) | (want == t.ptr)
     let .ok = (got == want) | (.wild & .is_p2)
     assert .ok, "register type mismatch"
 end
@@ -682,7 +682,7 @@ end
 
 @says "declare a unit enum variant (no payload)"
 rule tag v
-    tag v :: void
+    tag v :: t.void
 end
 
 @says "declare an enum variant with a typed payload"
@@ -705,13 +705,13 @@ rule enum.tag d:reg, b:reg, e:type
     assert ty_kind[e] == TY_ENUM, "enum.tag requires an enum type"
     rt.check b, e + TY_PTR_STEP
     ld d, [b + 0]
-    rt.set d, u64
+    rt.set d, t.u64
 end
 
 @says "set an enum to a unit variant (writes discriminant)"
 rule enum.set_unit b:reg, v:vtag
     rt.check b, vtag_owner[v] + TY_PTR_STEP
-    assert vtag_type[v] == void, "enum.set_unit requires a unit variant"
+    assert vtag_type[v] == t.void, "enum.set_unit requires a unit variant"
     if b != r6
         push r6
         set r6, vtag_disc[v]
@@ -753,7 +753,7 @@ end
 @says "extract an enum variant's typed payload into d"
 rule enum.get d:reg, b:reg, v:vtag
     rt.check b, vtag_owner[v] + TY_PTR_STEP
-    assert vtag_type[v] != void, "cannot extract payload from unit variant"
+    assert vtag_type[v] != t.void, "cannot extract payload from unit variant"
     load.tid d, b, 8, vtag_type[v]
     rt.set d, vtag_type[v]
 end
@@ -769,7 +769,7 @@ rule
     bitfield.end
 =>
     assert bf_cur[0] == 0, "nested bitfield definitions are not allowed"
-    assert (base == u8) | (base == u16) | (base == u32) | (base == u64), "bitfield base must be u8, u16, u32, or u64"
+    assert (base == t.u8) | (base == t.u16) | (base == t.u32) | (base == t.u64), "bitfield base must be u8, u16, u32, or u64"
     let name : type = ty_next[0]
     ghost ty_next[0] = name + 1
     ghost ty_kind[name]   = TY_BFIELD
@@ -839,7 +839,7 @@ rule bf.get d:reg, s:reg, f:bfield
     if bf_width[f] < 64
         and d, (1 << bf_width[f]) - 1
     end
-    rt.set d, u64
+    rt.set d, t.u64
 end
 
 ; ============================================================================
@@ -948,7 +948,7 @@ end
 @says "apply post-call register state for signature s: forget r0..r6, set r0 if non-void"
 rule sig.after_call s
     rt.forget_vol
-    if sig_ret[s] != void
+    if sig_ret[s] != t.void
         rt.set r0, sig_ret[s]
     end
 end
@@ -1078,7 +1078,7 @@ rule lea.vtab d:reg, tr:trait, ty:type
     let .a = last(vtab_addr[(tr << 32) | ty])
     assert .a != 0, "no impl found for trait and type"
     set d, .a
-    rt.set d, ptr
+    rt.set d, t.ptr
 end
 
 @says "embedded-vtable virtual call: loads vtable from [r0 + 0], dispatches slot"
@@ -1183,5 +1183,5 @@ rule reduce o:op, dst:reg, base:reg, count:reg
     pop r6
     pop r5
     pop r4
-    rt.set dst, i64
+    rt.set dst, t.i64
 end

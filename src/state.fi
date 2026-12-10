@@ -13,18 +13,31 @@
 ; All struct fields are 8-byte aligned so portable Lira loads/stores are naturally
 ; aligned on both x86-64 and AArch64.
 
+include "../lib/types.fi"
+
 ; ---- Arena struct (32 bytes) ----
-let ARENA_P    = 0                          ; current allocation cursor
-let ARENA_LEFT = 8                          ; bytes remaining in current chunk
-let ARENA_BASE = 16                         ; base pointer of newest chunk
-let ARENA_CAP  = 24                         ; usable capacity of newest chunk
-let ARENA_SIZE = 32
+struct Arena
+    field Arena.p    :: t.ptr                     ; current allocation cursor
+    field Arena.left :: t.i64                     ; bytes remaining in current chunk
+    field Arena.base :: t.ptr                     ; base pointer of newest chunk
+    field Arena.cap  :: t.i64                     ; usable capacity of newest chunk
+struct.end
+let ARENA_P    = fld_off[Arena.p]
+let ARENA_LEFT = fld_off[Arena.left]
+let ARENA_BASE = fld_off[Arena.base]
+let ARENA_CAP  = fld_off[Arena.cap]
+let ARENA_SIZE = ty_size[Arena]
 
 ; ---- Growable byte buffer struct (24 bytes) ----
-let BUF_DATA   = 0                          ; backing memory pointer
-let BUF_LEN    = 8                          ; current byte length
-let BUF_CAP    = 16                         ; allocated capacity in bytes
-let BUF_SIZE   = 24
+struct Buf
+    field Buf.data :: t.ptr                       ; backing memory pointer
+    field Buf.len  :: t.i64                       ; current byte length
+    field Buf.cap  :: t.i64                       ; allocated capacity in bytes
+struct.end
+let BUF_DATA   = fld_off[Buf.data]
+let BUF_LEN    = fld_off[Buf.len]
+let BUF_CAP    = fld_off[Buf.cap]
+let BUF_SIZE   = ty_size[Buf]
 
 ; ---- Token kinds and Token struct (24 bytes) ----
 let TOK_NUM_K  = 0                          ; integer literal (TOK_V = i64)
@@ -34,69 +47,120 @@ let TOK_OP_K   = 3                          ; operator (TOK_V = Sym*)
 let TOK_POS_K  = 4                          ; captured $ position (TOK_V = i64)
 let TOK_GRP_K  = 5                          ; grouped multi-token capture (TOK_V = Tok*, TOK_N = count)
 
-let TOK_K      = 0                          ; token kind (0..5)
-let TOK_V      = 8                          ; payload (i64 / Sym* / char* / Tok*)
-let TOK_N      = 16                         ; length for STR or token count for GRP
-let TOK_SIZE   = 24
+struct Tok
+    field Tok.k :: t.i64                          ; token kind (0..5)
+    field Tok.v :: t.i64                          ; payload (i64 / Sym* / char* / Tok*)
+    field Tok.n :: t.i64                          ; length for STR or token count for GRP
+struct.end
+let TOK_K      = fld_off[Tok.k]
+let TOK_V      = fld_off[Tok.v]
+let TOK_N      = fld_off[Tok.n]
+let TOK_SIZE   = ty_size[Tok]
 
 ; ---- Value states and Val struct (40 bytes) ----
 let VAL_UNK    = 0                          ; unknown value
 let VAL_INT    = 1                          ; 64-bit integer with k-kind (0 number, 1 position)
 let VAL_BYTES  = 2                          ; byte string (VAL_B = char*, VAL_V = len)
 
-let VAL_ST     = 0                          ; state (0=UNK, 1=INT, 2=BYTES)
-let VAL_K      = 8                          ; k-arithmetic kind (0 or 1)
-let VAL_V      = 16                         ; integer value or byte length
-let VAL_B      = 24                         ; byte pointer for VAL_BYTES
-let VAL_CLS    = 32                         ; optional class Sym* (0 = none)
-let VAL_SIZE   = 40
+struct Val
+    field Val.st  :: t.i64                        ; state (0=UNK, 1=INT, 2=BYTES)
+    field Val.k   :: t.i64                        ; k-arithmetic kind (0 or 1)
+    field Val.v   :: t.i64                        ; integer value or byte length
+    field Val.b   :: t.ptr                        ; byte pointer for VAL_BYTES
+    field Val.cls :: t.ptr                        ; optional class Sym* (0 = none)
+struct.end
+let VAL_ST     = fld_off[Val.st]
+let VAL_K      = fld_off[Val.k]
+let VAL_V      = fld_off[Val.v]
+let VAL_B      = fld_off[Val.b]
+let VAL_CLS    = fld_off[Val.cls]
+let VAL_SIZE   = ty_size[Val]
 
-; ---- Symbol struct (288 bytes, multiple of 16) ----
-let SYM_NAME   = 0                          ; NUL-terminated char*
-let SYM_LEN    = 8                          ; byte length
-let SYM_HASH   = 16                         ; 64-bit FNV-1a hash
-let SYM_NEXT   = 24                         ; hash bucket next Sym*
-let SYM_VAL    = 32                         ; current round Val (40 bytes: 32..71)
-let SYM_OLD    = 72                         ; previous round Val (40 bytes: 72..111)
-let SYM_ROUND  = 112                        ; round when SYM_VAL was decreed
-let SYM_RULES  = 120                        ; Rule* head list for this round
-let SYM_OVER   = 128                        ; Rule* overlay list
-let SYM_RROUND = 136                        ; round when SYM_RULES was set
-let SYM_GHOST  = 144                        ; 1 if ever named after `ghost`
-let SYM_GVAL   = 152                        ; ghost register Val (40 bytes: 152..191)
-let SYM_GLAST  = 192                        ; previous round end ghost Val (40 bytes: 192..231)
-let SYM_GROUND = 232                        ; round when SYM_GVAL was written
-let SYM_GFLOW  = 240                        ; flow epoch when SYM_GVAL was written
-let SYM_FLOOR  = 248                        ; ratchet floor (when symbol names an invocation path)
-let SYM_FILE   = 256                        ; cached file("path") data pointer
-let SYM_FILEN  = 264                        ; cached file("path") byte length
-let SYM_LOADED = 272                        ; 1 if file() already attempted
-let SYM_UNIT   = 280                        ; unit bytes(P) data pointer (SPEC §10.2)
-let SYM_UNITN  = 288                        ; unit bytes(P) byte length
-let SYM_HASUNIT = 296                       ; 1 if P was bound by `use ... as P`
-let SYM_SIZE   = 320
+; ---- Symbol struct (320 bytes, multiple of 16) ----
+struct Sym
+    field Sym.name    :: t.ptr                    ; NUL-terminated char*
+    field Sym.len     :: t.i64                    ; byte length
+    field Sym.hash    :: t.u64                    ; 64-bit FNV-1a hash
+    field Sym.next    :: t.ptr                    ; hash bucket next Sym*
+    field Sym.val     :: Val                    ; current round Val (40 bytes)
+    field Sym.old     :: Val                    ; previous round Val (40 bytes)
+    field Sym.round   :: t.i64                    ; round when SYM_VAL was decreed
+    field Sym.rules   :: t.ptr                    ; Rule* head list for this round
+    field Sym.over    :: t.ptr                    ; Rule* overlay list
+    field Sym.rround  :: t.i64                    ; round when SYM_RULES was set
+    field Sym.ghost   :: t.i64                    ; 1 if ever named after `ghost`
+    field Sym.gval    :: Val                    ; ghost register Val (40 bytes)
+    field Sym.glast   :: Val                    ; previous round end ghost Val (40 bytes)
+    field Sym.ground  :: t.i64                    ; round when SYM_GVAL was written
+    field Sym.gflow   :: t.i64                    ; flow epoch when SYM_GVAL was written
+    field Sym.floor   :: t.i64                    ; ratchet floor (when symbol names an invocation path)
+    field Sym.file    :: t.ptr                    ; cached file("path") data pointer
+    field Sym.filen   :: t.i64                    ; cached file("path") byte length
+    field Sym.loaded  :: t.i64                    ; 1 if file() already attempted
+    field Sym.unit    :: t.ptr                    ; unit bytes(P) data pointer (SPEC §10.2)
+    field Sym.unitn   :: t.i64                    ; unit bytes(P) byte length
+    field Sym.hasunit :: t.i64                    ; 1 if P was bound by `use ... as P`
+    field Sym.pad     :: t.u64 [ 2 ]              ; pad to 320 bytes
+struct.end
+let SYM_NAME    = fld_off[Sym.name]
+let SYM_LEN     = fld_off[Sym.len]
+let SYM_HASH    = fld_off[Sym.hash]
+let SYM_NEXT    = fld_off[Sym.next]
+let SYM_VAL     = fld_off[Sym.val]
+let SYM_OLD     = fld_off[Sym.old]
+let SYM_ROUND   = fld_off[Sym.round]
+let SYM_RULES   = fld_off[Sym.rules]
+let SYM_OVER    = fld_off[Sym.over]
+let SYM_RROUND  = fld_off[Sym.rround]
+let SYM_GHOST   = fld_off[Sym.ghost]
+let SYM_GVAL    = fld_off[Sym.gval]
+let SYM_GLAST   = fld_off[Sym.glast]
+let SYM_GROUND  = fld_off[Sym.ground]
+let SYM_GFLOW   = fld_off[Sym.gflow]
+let SYM_FLOOR   = fld_off[Sym.floor]
+let SYM_FILE    = fld_off[Sym.file]
+let SYM_FILEN   = fld_off[Sym.filen]
+let SYM_LOADED  = fld_off[Sym.loaded]
+let SYM_UNIT    = fld_off[Sym.unit]
+let SYM_UNITN   = fld_off[Sym.unitn]
+let SYM_HASUNIT = fld_off[Sym.hasunit]
+let SYM_SIZE    = ty_size[Sym]
 
 let SYMTAB_N    = 16384                     ; 2^14 buckets (128 KiB)
 let SYMTAB_MASK = 16383
 
 ; ---- Ghost memory cell struct (112 bytes) ----
-let GC_SYM     = 0                          ; Sym* ghost array name
-let GC_IDX     = 8                          ; i64 index
-let GC_VAL     = 16                         ; current round Val (40 bytes: 16..55)
-let GC_LAST    = 56                         ; previous round end Val (40 bytes: 56..95)
-let GC_ROUND   = 96                         ; round when GC_VAL was written
-let GC_NEXT    = 104                        ; next GCell* in bucket
-let GC_SIZE    = 112
+struct GCell
+    field GCell.sym   :: *Sym                   ; Sym* ghost array name
+    field GCell.idx   :: t.i64                    ; i64 index
+    field GCell.val   :: Val                    ; current round Val (40 bytes)
+    field GCell.last  :: Val                    ; previous round end Val (40 bytes)
+    field GCell.round :: t.i64                    ; round when GC_VAL was written
+    field GCell.next  :: t.ptr                    ; next GCell* in bucket
+struct.end
+let GC_SYM     = fld_off[GCell.sym]
+let GC_IDX     = fld_off[GCell.idx]
+let GC_VAL     = fld_off[GCell.val]
+let GC_LAST    = fld_off[GCell.last]
+let GC_ROUND   = fld_off[GCell.round]
+let GC_NEXT    = fld_off[GCell.next]
+let GC_SIZE    = ty_size[GCell]
 
 let GTAB_N     = 4096                       ; 2^12 buckets (32 KiB)
 let GTAB_MASK  = 4095
 
 ; ---- Source Line struct (32 bytes) ----
-let LINE_TOKS  = 0                          ; Tok* array
-let LINE_N     = 8                          ; token count
-let LINE_FILE  = 16                         ; interned file path char*
-let LINE_NUM   = 24                         ; 1-based line number
-let LINE_SIZE  = 32
+struct Line
+    field Line.toks :: *Tok                     ; Tok* array
+    field Line.n    :: t.i64                      ; token count
+    field Line.file :: t.ptr                      ; interned file path char*
+    field Line.num  :: t.i64                      ; 1-based line number
+struct.end
+let LINE_TOKS  = fld_off[Line.toks]
+let LINE_N     = fld_off[Line.n]
+let LINE_FILE  = fld_off[Line.file]
+let LINE_NUM   = fld_off[Line.num]
+let LINE_SIZE  = ty_size[Line]
 
 ; ---- AST Node struct (96 bytes) ----
 let NODE_STMT  = 0                          ; plain statement
@@ -104,89 +168,165 @@ let NODE_IF    = 1                          ; if E ... [else ...] end
 let NODE_RULE  = 2                          ; single-statement rule
 let NODE_SHAPE = 3                          ; multi-statement shape rule
 
-let NODE_K     = 0                          ; node kind (0..3)
-let NODE_TOKS  = 8                          ; Tok* (statement tokens or if condition)
-let NODE_NT    = 16                         ; token count
-let NODE_A     = 24                         ; Buf of child Nodes (then branch, 24 bytes: 24..47)
-let NODE_B     = 48                         ; Buf of child Nodes (else branch, 24 bytes: 48..71)
-let NODE_PTR   = 72                         ; Rule* or Shape*
-let NODE_FILE  = 80                         ; source file char*
-let NODE_LINE  = 88                         ; 1-based line number
-let NODE_SIZE  = 96
+struct Node
+    field Node.k    :: t.i64                      ; node kind (0..3)
+    field Node.toks :: *Tok                     ; Tok* (statement tokens or if condition)
+    field Node.nt   :: t.i64                      ; token count
+    field Node.a    :: Buf                      ; Buf of child Nodes (then branch, 24 bytes)
+    field Node.b    :: Buf                      ; Buf of child Nodes (else branch, 24 bytes)
+    field Node.ptr  :: t.ptr                      ; Rule* or Shape*
+    field Node.file :: t.ptr                      ; source file char*
+    field Node.line :: t.i64                      ; 1-based line number
+struct.end
+let NODE_K     = fld_off[Node.k]
+let NODE_TOKS  = fld_off[Node.toks]
+let NODE_NT    = fld_off[Node.nt]
+let NODE_A     = fld_off[Node.a]
+let NODE_B     = fld_off[Node.b]
+let NODE_PTR   = fld_off[Node.ptr]
+let NODE_FILE  = fld_off[Node.file]
+let NODE_LINE  = fld_off[Node.line]
+let NODE_SIZE  = ty_size[Node]
 
 ; ---- Pattern element struct (48 bytes) ----
-let PAT_LIT    = 0                          ; 1 if literal match, 0 if capture
-let PAT_TOK    = 8                          ; inline Tok (24 bytes: 8..31)
-let PAT_CAP    = 32                         ; Sym* capture name (if PAT_LIT == 0)
-let PAT_CLS    = 40                         ; Sym* class name (or 0)
-let PAT_SIZE   = 48
+struct Pat
+    field Pat.lit :: t.i64                        ; 1 if literal match, 0 if capture
+    field Pat.tok :: Tok                        ; inline Tok (24 bytes)
+    field Pat.cap :: *Sym                       ; Sym* capture name (if PAT_LIT == 0)
+    field Pat.cls :: *Sym                       ; Sym* class name (or 0)
+struct.end
+let PAT_LIT    = fld_off[Pat.lit]
+let PAT_TOK    = fld_off[Pat.tok]
+let PAT_CAP    = fld_off[Pat.cap]
+let PAT_CLS    = fld_off[Pat.cls]
+let PAT_SIZE   = ty_size[Pat]
 
 ; ---- Rule Arm struct (40 bytes) ----
-let ARM_GTOKS  = 0                          ; Tok* guard tokens
-let ARM_GN     = 8                          ; guard token count
-let ARM_BODY   = 16                         ; Buf of body Nodes (24 bytes: 16..39)
-let ARM_SIZE   = 40
+struct Arm
+    field Arm.gtoks :: *Tok                     ; Tok* guard tokens
+    field Arm.gn    :: t.i64                      ; guard token count
+    field Arm.body  :: Buf                      ; Buf of body Nodes (24 bytes)
+struct.end
+let ARM_GTOKS  = fld_off[Arm.gtoks]
+let ARM_GN     = fld_off[Arm.gn]
+let ARM_BODY   = fld_off[Arm.body]
+let ARM_SIZE   = ty_size[Arm]
 
 ; ---- Rule struct (48 bytes) ----
-let RULE_PAT   = 0                          ; Pat* array
-let RULE_NP    = 8                          ; pattern element count
-let RULE_ARMS  = 16                         ; Arm* array
-let RULE_NA    = 24                         ; arm count
-let RULE_OLDER = 32                         ; next older Rule* under same head
-let RULE_OVER  = 40                         ; 1 if from --with overlay
-let RULE_SIZE  = 48
+struct Rule
+    field Rule.pat   :: *Pat                    ; Pat* array
+    field Rule.np    :: t.i64                     ; pattern element count
+    field Rule.arms  :: *Arm                    ; Arm* array
+    field Rule.na    :: t.i64                     ; arm count
+    field Rule.older :: t.ptr                     ; next older Rule* under same head
+    field Rule.over  :: t.i64                     ; 1 if from --with overlay
+struct.end
+let RULE_PAT   = fld_off[Rule.pat]
+let RULE_NP    = fld_off[Rule.np]
+let RULE_ARMS  = fld_off[Rule.arms]
+let RULE_NA    = fld_off[Rule.na]
+let RULE_OLDER = fld_off[Rule.older]
+let RULE_OVER  = fld_off[Rule.over]
+let RULE_SIZE  = ty_size[Rule]
 
 ; ---- Shape gap forbid (! ...) struct (32 bytes) ----
-let NOT_HAS    = 0                          ; Sym* for `! has x` (0 if pattern forbid)
-let NOT_PAT    = 8                          ; Pat* for `! PATTERN`
-let NOT_NP     = 16                         ; pattern element count
-let NOT_NEXT   = 24                         ; next Not* in list
-let NOT_SIZE   = 32
+struct SNot
+    field SNot.has  :: *Sym                     ; Sym* for `! has x` (0 if pattern forbid)
+    field SNot.pat  :: *Pat                     ; Pat* for `! PATTERN`
+    field SNot.np   :: t.i64                      ; pattern element count
+    field SNot.next :: t.ptr                      ; next Not* in list
+struct.end
+let NOT_HAS    = fld_off[SNot.has]
+let NOT_PAT    = fld_off[SNot.pat]
+let NOT_NP     = fld_off[SNot.np]
+let NOT_NEXT   = fld_off[SNot.next]
+let NOT_SIZE   = ty_size[SNot]
 
 ; ---- Shape pattern line struct (48 bytes) ----
-let SL_MANY    = 0                          ; Sym* if `name...` run/gap, else 0
-let SL_LO      = 8                          ; min statements in gap
-let SL_HI      = 16                         ; max statements in gap (-1 for balanced block)
-let SL_NOTS    = 24                         ; Not* list of forbids (gaps only)
-let SL_PAT     = 32                         ; Pat* array (if SL_MANY == 0)
-let SL_NP      = 40                         ; pattern element count
-let SL_SIZE    = 48
+struct SLine
+    field SLine.many :: *Sym                    ; Sym* if `name...` run/gap, else 0
+    field SLine.lo   :: t.i64                     ; min statements in gap
+    field SLine.hi   :: t.i64                     ; max statements in gap (-1 for balanced block)
+    field SLine.nots :: *SNot                   ; Not* list of forbids (gaps only)
+    field SLine.pat  :: *Pat                    ; Pat* array (if SL_MANY == 0)
+    field SLine.np   :: t.i64                     ; pattern element count
+struct.end
+let SL_MANY    = fld_off[SLine.many]
+let SL_LO      = fld_off[SLine.lo]
+let SL_HI      = fld_off[SLine.hi]
+let SL_NOTS    = fld_off[SLine.nots]
+let SL_PAT     = fld_off[SLine.pat]
+let SL_NP      = fld_off[SLine.np]
+let SL_SIZE    = ty_size[SLine]
 
 ; ---- Shape struct (64 bytes) ----
-let SH_LINES   = 0                          ; SLine* array
-let SH_NL      = 8                          ; SLine count
-let SH_GTOKS   = 16                         ; Tok* optional `=> if E` guard
-let SH_GN      = 24                         ; guard token count
-let SH_BODY    = 32                         ; Buf of body Nodes (24 bytes: 32..55)
-let SH_OLDER   = 56                         ; next older Shape*
-let SH_SIZE    = 64
+struct Shape
+    field Shape.lines :: *SLine                 ; SLine* array
+    field Shape.nl    :: t.i64                    ; SLine count
+    field Shape.gtoks :: *Tok                   ; Tok* optional `=> if E` guard
+    field Shape.gn    :: t.i64                    ; guard token count
+    field Shape.body  :: Buf                    ; Buf of body Nodes (24 bytes)
+    field Shape.older :: t.ptr                    ; next older Shape*
+struct.end
+let SH_LINES   = fld_off[Shape.lines]
+let SH_NL      = fld_off[Shape.nl]
+let SH_GTOKS   = fld_off[Shape.gtoks]
+let SH_GN      = fld_off[Shape.gn]
+let SH_BODY    = fld_off[Shape.body]
+let SH_OLDER   = fld_off[Shape.older]
+let SH_SIZE    = ty_size[Shape]
 
 ; ---- Expression cursor struct (24 bytes) ----
-let EX_TOKS    = 0                          ; Tok*
-let EX_N       = 8                          ; token count
-let EX_P       = 16                         ; current index
-let EX_SIZE    = 24
+struct Expr
+    field Expr.toks :: *Tok                     ; Tok*
+    field Expr.n    :: t.i64                      ; token count
+    field Expr.p    :: t.i64                      ; current index
+struct.end
+let EX_TOKS    = fld_off[Expr.toks]
+let EX_N       = fld_off[Expr.n]
+let EX_P       = fld_off[Expr.p]
+let EX_SIZE    = ty_size[Expr]
 
 ; ---- Execution Item, Capture, and Shape Win structs ----
-let ITEM_NODE  = 0                          ; Node*
-let ITEM_CAPS  = 8                          ; Cap*
-let ITEM_HASD  = 16                         ; 1 if d is bound
-let ITEM_D     = 24                         ; captured $ position
-let ITEM_PATH  = 32                         ; char* invocation path
-let ITEM_SIZE  = 40
+struct Item
+    field Item.node :: *Node                    ; Node*
+    field Item.caps :: t.ptr                      ; Cap*
+    field Item.hasd :: t.i64                      ; 1 if d is bound
+    field Item.d    :: t.i64                      ; captured $ position
+    field Item.path :: t.ptr                      ; char* invocation path
+struct.end
+let ITEM_NODE  = fld_off[Item.node]
+let ITEM_CAPS  = fld_off[Item.caps]
+let ITEM_HASD  = fld_off[Item.hasd]
+let ITEM_D     = fld_off[Item.d]
+let ITEM_PATH  = fld_off[Item.path]
+let ITEM_SIZE  = ty_size[Item]
 
-let CAP_NAME   = 0                          ; Sym*
-let CAP_TOKS   = 8                          ; Tok* (for token capture)
-let CAP_NT     = 16                         ; token count
-let CAP_ITEMS  = 24                         ; Item* (for run/gap capture)
-let CAP_NI     = 32                         ; item count
-let CAP_NEXT   = 40                         ; next Cap*
-let CAP_SIZE   = 48
+struct Cap
+    field Cap.name  :: *Sym                     ; Sym*
+    field Cap.toks  :: *Tok                     ; Tok* (for token capture)
+    field Cap.nt    :: t.i64                      ; token count
+    field Cap.items :: *Item                    ; Item* (for run/gap capture)
+    field Cap.ni    :: t.i64                      ; item count
+    field Cap.next  :: t.ptr                      ; next Cap*
+struct.end
+let CAP_NAME   = fld_off[Cap.name]
+let CAP_TOKS   = fld_off[Cap.toks]
+let CAP_NT     = fld_off[Cap.nt]
+let CAP_ITEMS  = fld_off[Cap.items]
+let CAP_NI     = fld_off[Cap.ni]
+let CAP_NEXT   = fld_off[Cap.next]
+let CAP_SIZE   = ty_size[Cap]
 
-let WIN_SHAPE  = 0                          ; Shape*
-let WIN_CAPS   = 8                          ; Cap*
-let WIN_USED   = 16                         ; number of items consumed
-let WIN_SIZE   = 24
+struct Win
+    field Win.shape :: *Shape                   ; Shape*
+    field Win.caps  :: *Cap                     ; Cap*
+    field Win.used  :: t.i64                      ; number of items consumed
+struct.end
+let WIN_SHAPE  = fld_off[Win.shape]
+let WIN_CAPS   = fld_off[Win.caps]
+let WIN_USED   = fld_off[Win.used]
+let WIN_SIZE   = ty_size[Win]
 
 ; ---- Offsets inside `ctx` (0x200..0x2FF) ----
 let CTX_ARENA_P  = 0x200                    ; Arena (32 bytes)

@@ -24,19 +24,19 @@ include "{ROOT}/lib/linux.fi"
 include "{ROOT}/lib/types.fi"
 
 ; ---- 1. Structs with alignment, signed/unsigned scalars, arrays, fn-ptrs ----
-sig AddFn ( i64, i64 ) -> i64
-sig AreaFn ( *void ) -> i64
-sig ScaleFn ( *void, i64 ) -> i64
+sig AddFn ( t.i64, t.i64 ) -> t.i64
+sig AreaFn ( *t.void ) -> t.i64
+sig ScaleFn ( *t.void, t.i64 ) -> t.i64
 
 struct Mixed
-    field Mixed.b8   :: i8
-    field Mixed.u8v  :: u8
-    field Mixed.s16  :: i16
-    field Mixed.u16v :: u16
-    field Mixed.s32  :: i32
-    field Mixed.u32v :: u32
+    field Mixed.b8   :: t.i8
+    field Mixed.u8v  :: t.u8
+    field Mixed.s16  :: t.i16
+    field Mixed.u16v :: t.u16
+    field Mixed.s32  :: t.i32
+    field Mixed.u32v :: t.u32
     field Mixed.cb   :: AddFn
-    field Mixed.arr  :: i64 [ 3 ]
+    field Mixed.arr  :: t.i64 [ 3 ]
 struct.end
 
 assert fld_off[Mixed.b8]   == 0,  "Mixed.b8 offset"
@@ -53,15 +53,15 @@ assert ty_align[Mixed]     == 8,  "Mixed align"
 ; ---- 2. Tagged union (enum) ----
 enum Value
     tag Value.None
-    tag Value.Small :: i16
-    tag Value.Big   :: i64
+    tag Value.Small :: t.i16
+    tag Value.Big   :: t.i64
 enum.end
 
 assert ty_size[Value]  == 16, "Value size"
 assert ty_align[Value] == 8,  "Value align"
 
 ; ---- 3. Bitfield (RISC-V R-type ADD x1, x2, x3) ----
-bitfield RType :: u32
+bitfield RType :: t.u32
     bits RType.opcode :: 7
     bits RType.rd     :: 5
     bits RType.funct3 :: 3
@@ -72,13 +72,13 @@ bitfield.end
 
 ; ---- 4. Traits & vtables (embedded + fat pointer) ----
 struct Circle
-    field Circle.vtab :: *void
-    field Circle.r    :: i64
+    field Circle.vtab :: *t.void
+    field Circle.r    :: t.i64
 struct.end
 
 struct Rect
-    field Rect.w :: i64
-    field Rect.h :: i64
+    field Rect.w :: t.i64
+    field Rect.h :: t.i64
 struct.end
 
 trait Shape
@@ -150,17 +150,17 @@ main:
 
     ; Test struct set/get across all widths + signed/unsigned
     as s0, *Mixed
-    set.t r1, -5, i8
+    set.t r1, -5, t.i8
     set s0, Mixed.b8, r1
-    set.t r1, 250, u8
+    set.t r1, 250, t.u8
     set s0, Mixed.u8v, r1
-    set.t r1, -300, i16
+    set.t r1, -300, t.i16
     set s0, Mixed.s16, r1
-    set.t r1, 50000, u16
+    set.t r1, 50000, t.u16
     set s0, Mixed.u16v, r1
-    set.t r1, -100000, i32
+    set.t r1, -100000, t.i32
     set s0, Mixed.s32, r1
-    set.t r1, 3000000000, u32
+    set.t r1, 3000000000, t.u32
     set s0, Mixed.u32v, r1
     lea.t r1, add_two, AddFn
     set s0, Mixed.cb, r1
@@ -187,18 +187,18 @@ main:
     ; Test function pointer field + callr.t
     as s0, *Mixed
     get r4, s0, Mixed.cb
-    set.t r0, 19, i64
-    set.t r1, 23, i64
+    set.t r0, 19, t.i64
+    set.t r1, 23, t.i64
     callr.t r4, AddFn
     jne r0, 42, .fail
 
     ; Test direct call.t
-    set.t r0, 100, i64
-    set.t r1, 23, i64
+    set.t r0, 100, t.i64
+    set.t r1, 23, t.i64
     call.t add_two
     jne r0, 123, .fail
 
-    ; Test lea.f + idx.ptr on Mixed.arr (i64[3])
+    ; Test lea.f + idx.ptr on Mixed.arr (t.i64[3])
     as s0, *Mixed
     lea.f r1, s0, Mixed.arr
     set r2, 11
@@ -221,7 +221,7 @@ main:
     jne r0, 0, .fail
 
     as s1, *Value
-    set.t r2, -777, i16
+    set.t r2, -777, t.i16
     enum.set s1, Value.Small, r2
     enum.tag r0, s1, Value
     jne r0, 1, .fail
@@ -259,7 +259,7 @@ main:
     jne r0, 49, .fail
 
     lea.t r0, my_circle, *Circle
-    set.t r1, 3, i64
+    set.t r1, 3, t.i64
     vcall r0, Shape.scale
     jne r0, 21, .fail
 
@@ -271,7 +271,7 @@ main:
 
     lea.t r0, my_rect, *Rect
     lea.vtab r4, Shape, Rect
-    set.t r1, 2, i64
+    set.t r1, 2, t.i64
     vcall.fat r0, r4, Shape.scale
     jne r0, 26, .fail
 
@@ -353,17 +353,17 @@ include "{ROOT}/lib/std.fi"
 include "{ROOT}/lib/types.fi"
 
 struct Point
-    field Point.x :: i32
-    field Point.y :: i32
+    field Point.x :: t.i32
+    field Point.y :: t.i32
 struct.end
 
 struct Circle
-    field Circle.vtab :: *void
-    field Circle.r    :: i64
+    field Circle.vtab :: *t.void
+    field Circle.r    :: t.i64
 struct.end
 
-sig AreaFn ( *void ) -> i64
-sig BadFn  ( i64, i64 ) -> i64
+sig AreaFn ( *t.void ) -> t.i64
+sig BadFn  ( t.i64, t.i64 ) -> t.i64
 
 trait Shape
     method Shape.area  :: AreaFn
@@ -380,7 +380,7 @@ fn bad_sig_fn :: BadFn
     return
 fn.end
 
-bitfield RType :: u32
+bitfield RType :: t.u32
     bits RType.opcode :: 7
     bits RType.rd     :: 5
 bitfield.end
@@ -391,11 +391,11 @@ NEG_CASES = [
     ("wrong-store-value-type", "as r0, *Point\nas r1, *Circle\nset r0, Point.x, r1\n"),
     ("forgotten-type-after-label", "as r0, *Point\n.lbl:\nget r1, r0, Point.x\n"),
     ("bitfield-value-overflow", "pack.start RType\npack.set RType.rd, 32\npack.emit\n"),
-    ("bitfield-width-overflow", "bitfield TooWide :: u8\nbits TooWide.a :: 5\nbits TooWide.b :: 4\nbitfield.end\n"),
+    ("bitfield-width-overflow", "bitfield TooWide :: t.u8\nbits TooWide.a :: 5\nbits TooWide.b :: 4\nbitfield.end\n"),
     ("missing-vtable-method", "impl Shape for Circle\nbind Shape.area = good_area\nimpl.end\n"),
     ("mismatched-bind-signature", "impl Shape for Circle\nbind Shape.area = bad_sig_fn\nbind Shape.other = good_area\nimpl.end\n"),
     ("duplicate-bind", "impl Shape for Circle\nbind Shape.area = good_area\nbind Shape.area = good_area\nimpl.end\n"),
-    ("call-wrong-arg-type", "as r0, i64\ncall.t good_area\n"),
+    ("call-wrong-arg-type", "as r0, t.i64\ncall.t good_area\n"),
     ("callr-wrong-fnptr-sig", "as r4, BadFn\nas r0, *Circle\ncallr.t r4, AreaFn\n"),
 ]
 
