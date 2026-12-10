@@ -93,7 +93,8 @@ arena_alloc:
     jne s1, 0, .nonzero
     set s1, 16                              ; never return a zero-sized overlap
 .nonzero:
-    ld r2, [s0 + ARENA_LEFT]
+    as s0, *Arena
+    get r2, s0, Arena.left
     jae r2, s1, .fast
 
     ; Slow path: request a new chunk from DEV_MEM (at least 1 MiB)
@@ -108,23 +109,27 @@ arena_alloc:
     dev DEV_MEM
     jlt r0, 0, .oom
     pop r1                                  ; r1 = total chunk size
-    ld r2, [s0 + ARENA_BASE]
+    as s0, *Arena
+    as r0, t.ptr
+    as r1, t.i64
+    get r2, s0, Arena.base
     st [r0 + 0], r2                         ; chain previous chunk
-    st [s0 + ARENA_BASE], r0
+    set s0, Arena.base, r0
     add r0, 16                              ; usable start = base + 16
     sub r1, 16                              ; usable cap = total - 16
-    st [s0 + ARENA_P], r0
-    st [s0 + ARENA_CAP], r1
-    st [s0 + ARENA_LEFT], r1
+    set s0, Arena.p, r0
+    set s0, Arena.cap, r1
+    set s0, Arena.left, r1
 
 .fast:
-    ld r0, [s0 + ARENA_P]                   ; result = p
-    mov r3, r0
+    as s0, *Arena
+    get r0, s0, Arena.p                     ; result = p
+    mov.t r3, r0
     add r3, s1
-    st [s0 + ARENA_P], r3                   ; p += n
-    ld r2, [s0 + ARENA_LEFT]
+    set s0, Arena.p, r3                     ; p += n
+    get r2, s0, Arena.left
     sub r2, s1
-    st [s0 + ARENA_LEFT], r2                ; left -= n
+    set s0, Arena.left, r2                  ; left -= n
     pop s1
     pop s0
     return
@@ -137,14 +142,15 @@ arena_wipe:
     begin
     push s0
     mov s0, r0
-    ld r1, [s0 + ARENA_BASE]
+    as s0, *Arena
+    get r1, s0, Arena.base
     jeq r1, 0, .done
     add r1, 16                              ; start = base + 16
-    ld r2, [s0 + ARENA_P]                   ; old p
+    get r2, s0, Arena.p                     ; old p
     sub r2, r1                              ; used = old_p - start
-    st [s0 + ARENA_P], r1
-    ld r3, [s0 + ARENA_CAP]
-    st [s0 + ARENA_LEFT], r3
+    set s0, Arena.p, r1
+    get r3, s0, Arena.cap
+    set s0, Arena.left, r3
     mov r0, r1
     mov r1, r2
     call mem_zero
@@ -161,9 +167,10 @@ buf_grow:
     push s1
     push s2
     mov s0, r0                              ; s0 = buf*
-    ld r2, [s0 + BUF_LEN]
+    as s0, *Buf
+    get r2, s0, Buf.len
     add r2, r1                              ; min required cap = len + need
-    ld r3, [s0 + BUF_CAP]
+    get r3, s0, Buf.cap
     jae r3, r2, .done
 
     ; newcap = page_align(min_required * 2 + 4096)
@@ -177,14 +184,17 @@ buf_grow:
     jlt r0, 0, .oom
     mov s2, r0                              ; s2 = new data pointer
 
-    ld r1, [s0 + BUF_DATA]                  ; old data
-    ld r2, [s0 + BUF_LEN]                   ; old len
+    get r1, s0, Buf.data                    ; old data
+    get r2, s0, Buf.len                     ; old len
     jeq r2, 0, .copied
     mov r0, s2
     call mem_copy
 .copied:
-    st [s0 + BUF_DATA], s2
-    st [s0 + BUF_CAP], s1
+    as s0, *Buf
+    as s2, t.ptr
+    as s1, t.i64
+    set s0, Buf.data, s2
+    set s0, Buf.cap, s1
 .done:
     pop s2
     pop s1
@@ -206,15 +216,16 @@ buf_put:
     mov s2, r2                              ; s2 = n
     mov r1, s2
     call buf_grow
-    ld r0, [s0 + BUF_DATA]
-    ld r3, [s0 + BUF_LEN]
+    as s0, *Buf
+    get r0, s0, Buf.data
+    get r3, s0, Buf.len
     add r0, r3                              ; dst = data + len
     mov r1, s1
     mov r2, s2
     call mem_copy
-    ld r3, [s0 + BUF_LEN]
+    get r3, s0, Buf.len
     add r3, s2
-    st [s0 + BUF_LEN], r3
+    set s0, Buf.len, r3
     pop s2
     pop s1
     pop s0
@@ -224,8 +235,9 @@ buf_put:
 ; buf_put1(buf=r0, byte=r1) – append a single byte to buf. Preserves s0..s4.
 buf_put1:
     begin
-    ld r2, [r0 + BUF_LEN]
-    ld r3, [r0 + BUF_CAP]
+    as r0, *Buf
+    get r2, r0, Buf.len
+    get r3, r0, Buf.cap
     jb r2, r3, .fast
     push s0
     push s1
@@ -237,11 +249,14 @@ buf_put1:
     mov r1, s1
     pop s1
     pop s0
-    ld r2, [r0 + BUF_LEN]
+    as r0, *Buf
+    get r2, r0, Buf.len
 .fast:
-    ld r3, [r0 + BUF_DATA]
+    as r0, *Buf
+    as r2, t.i64
+    get r3, r0, Buf.data
     add r3, r2
     st1 [r3 + 0], r1
     add r2, 1
-    st [r0 + BUF_LEN], r2
+    set r0, Buf.len, r2
     return
